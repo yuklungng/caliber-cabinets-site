@@ -41,6 +41,7 @@ const TABLES = [
   'hardware_parts',
   'job_links',
   'job_step_ticks',
+  'job_step_events',
   'job_invoices',
   'vendors',
   'vendor_files',
@@ -439,7 +440,7 @@ export async function handleProduction(req, res, auth) {
     }
   }
 
-  // Ticking a step box on the Shop view. Writes only dev_job_step_ticks; the sheet is never changed.
+  // Ticking a step box on the Shop view. Writes only dev_job_step_ticks and dev_job_step_events; the sheet is never changed.
   //   step-set  POST { rowId, step, done }   rowId = the job's source_row_id; step must be one of its step boxes
   // A tap that puts a box back to what the sheet says deletes the tick row instead of storing it, so a later
   // tick on the sheet is not hidden by a tick made and undone here.
@@ -462,7 +463,13 @@ export async function handleProduction(req, res, auth) {
       const onJob = Object.prototype.hasOwnProperty.call(job.steps ?? {}, step) || INSTALL_STEPS.includes(step);
       if (!onJob) return res.status(400).json({ error: 'That step is not on this job' });
       const ticks = tbl('job_step_ticks');
-      if (body.done === (job.steps?.[step] === true)) {
+      const sheetDone = job.steps?.[step] === true;
+      // Every tap is kept as a dated event (dev_job_step_events), including one that undoes a tick, so the time a
+      // job spends at each step can be worked out later. Written first: a tap that can't be recorded isn't saved.
+      const { error: evErr } = await supabase.from(tbl('job_step_events'))
+        .insert({ job_row_id: job.source_row_id, job_ref: job.job_ref, step, done: body.done, sheet_done: sheetDone, by_name: who });
+      if (evErr) throw new Error(evErr.message);
+      if (body.done === sheetDone) {
         const { error: delErr } = await supabase.from(ticks).delete().eq('job_row_id', job.source_row_id).eq('step', step);
         if (delErr) throw new Error(delErr.message);
         return res.status(200).json({ tick: { step, done: body.done, by: null, at: null, cleared: true } });

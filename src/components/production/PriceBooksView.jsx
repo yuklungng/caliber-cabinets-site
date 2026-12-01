@@ -300,11 +300,17 @@ export function PartPriceTables({ part, onChanged }) {
   const [finding, setFinding] = useState(false);
   const tables = part.priceTables ?? [];
 
-  async function link(tableId, how) {
-    setBusy(tableId); setErr('');
-    try { await call('part-price-link', { body: { partId: part.id, tableId, link: how } }); await onChanged(); setFinding(false); }
-    catch (e) { setErr(e.message); } finally { setBusy(''); }
+  const [adjusting, setAdjusting] = useState(null); // { id, pct, note } while the adjustment form is open
+
+  async function run(id, fn) {
+    setBusy(id); setErr('');
+    try { await fn(); await onChanged(); return true; }
+    catch (e) { setErr(e.message); return false; } finally { setBusy(''); }
   }
+  const link = (tableId, how) => run(tableId, () => call('part-price-link', { body: { partId: part.id, tableId, link: how } })).then((ok) => ok && setFinding(false));
+  const check = (tableId) => run(tableId, () => call('price-table-check', { body: { ids: [tableId], checked: true } }));
+  const saveAdjust = () => run(adjusting.id, () => call('part-price-adjust', { body: { partId: part.id, tableId: adjusting.id, pct: adjusting.pct.trim() === '' ? null : Number(adjusting.pct), note: adjusting.note } }))
+    .then((ok) => ok && setAdjusting(null));
 
   return (
     <div style={{ display: 'grid', gap: '8px' }}>
@@ -314,9 +320,25 @@ export function PartPriceTables({ part, onChanged }) {
         <div key={t.id} style={{ display: 'grid', gap: '6px', border: '1px solid #f3f4f6', borderRadius: '6px', padding: '8px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', alignItems: 'baseline' }}>
             <span style={{ fontSize: '13px' }}><strong>{t.title}</strong> <span style={muted}>· {t.book?.title}{t.book?.edition ? ` (${t.book.edition})` : ''}</span></span>
-            <span style={{ fontSize: '11px', color: t.checkedAt ? '#166534' : '#92400e' }}>{t.checkedAt ? 'Checked' : 'Not checked yet'}</span>
+            <span style={{ display: 'inline-flex', gap: '8px', alignItems: 'baseline' }}>
+              <span style={{ fontSize: '11px', color: t.checkedAt ? '#166534' : '#92400e' }}>{t.checkedAt ? 'Checked' : 'Not checked yet'}</span>
+              {!t.checkedAt && <button type="button" style={small} disabled={!!busy} onClick={() => check(t.id)} title={`After comparing this table with price page ${t.page}`}>Mark as checked</button>}
+            </span>
           </div>
           {t.issues?.length > 0 && <span style={{ fontSize: '12px', color: '#b45309' }}>The reader wasn't sure of this table; check it against the page before quoting from it.</span>}
+          {t.adjust && adjusting?.id !== t.id && (
+            <span style={{ fontSize: '12px', color: '#1e3a8a', background: '#eff6ff', borderRadius: '4px', padding: '4px 6px' }}>
+              {t.adjust.pct != null ? `${t.adjust.pct > 0 ? '+' : ''}${t.adjust.pct}% on this table's prices` : 'Adjustment'}{t.adjust.note ? ` · ${t.adjust.note}` : ''}
+            </span>
+          )}
+          {adjusting?.id === t.id && (
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <input aria-label="Percent to add" inputMode="decimal" placeholder="% e.g. 10" value={adjusting.pct} onChange={(e) => setAdjusting({ ...adjusting, pct: e.target.value })} style={{ width: '90px', padding: '6px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '6px' }} />
+              <input aria-label="Note" placeholder={'What the book says, e.g. for 1" frame'} value={adjusting.note} onChange={(e) => setAdjusting({ ...adjusting, note: e.target.value })} style={{ flex: '1 1 200px', padding: '6px', fontSize: '13px', border: '1px solid #d1d5db', borderRadius: '6px' }} />
+              <button type="button" style={small} disabled={!!busy || (adjusting.pct.trim() !== '' && !Number.isFinite(Number(adjusting.pct)))} onClick={saveAdjust}>Save</button>
+              <button type="button" style={small} onClick={() => setAdjusting(null)}>Cancel</button>
+            </div>
+          )}
           <span style={{ ...muted, fontSize: '12px' }}>{PRICING[t.pricing]}{t.minSqFt ? ` · doors at least ${t.minSqFt} sq. ft.` : ''}</span>
           <Grid table={t} />
           <Adders adders={t.adders} max={6} />
@@ -324,6 +346,11 @@ export function PartPriceTables({ part, onChanged }) {
             <button type="button" style={linkBtn} onClick={() => setOpenPage(openPage === t.id ? null : t.id)} aria-expanded={openPage === t.id}>
               {openPage === t.id ? 'Hide' : 'See'} price page {t.page}
             </button>
+            {t.linkedBy === 'hand' && adjusting?.id !== t.id && (
+              <button type="button" style={small} disabled={!!busy} onClick={() => setAdjusting({ id: t.id, pct: t.adjust?.pct != null ? String(t.adjust.pct) : '', note: t.adjust?.note ?? '' })}>
+                {t.adjust ? 'Change adjustment' : 'Add adjustment'}
+              </button>
+            )}
             {t.linkedBy === 'hand'
               ? <button type="button" style={small} disabled={!!busy} onClick={() => link(t.id, 'none')}>Remove this link</button>
               : <button type="button" style={small} disabled={!!busy} onClick={() => link(t.id, 'hidden')} title="This table was matched by the part's name">Not this part's table</button>}

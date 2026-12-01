@@ -18,6 +18,7 @@ const LINK_SECONDS = 3600;
 const ACTIONS = new Set([
   'price-book-start', 'price-book-tables', 'price-book-done',
   'price-tables', 'price-table', 'price-table-save', 'price-table-check', 'price-table-remove', 'part-price-link',
+  'part-price-adjust',
 ]);
 export const isPriceBookAction = (action) => ACTIONS.has(action);
 
@@ -39,12 +40,22 @@ export async function currentTables(supabase, t, vendorId, cols = 'id, file_id, 
 export async function partPriceTables(supabase, t, part) {
   const tables = await currentTables(supabase, t, part.vendor_id);
   if (!tables.length) return [];
-  const links = must(await supabase.from(t.links).select('table_id, how').eq('part_id', part.id));
-  const manualIds = links.filter((l) => l.how === 'manual').map((l) => l.table_id);
+  const links = must(await supabase.from(t.links).select('table_id, how, adjust_pct, adjust_note').eq('part_id', part.id));
+  const manual = links.filter((l) => l.how === 'manual');
+  const manualIds = manual.map((l) => l.table_id);
   const extra = manualIds.filter((id) => !tables.some((x) => x.id === id));
   const all = extra.length ? [...tables, ...must(await supabase.from(t.tables).select('id, file_id, title, styles, also_names, row_labels, page, seq, checked_at').in('id', extra).is('removed_at', null))] : tables;
   const ids = matchPartTables(part, all, links).slice(0, 6);
-  return Promise.all(ids.map(async (id) => ({ ...(await fullTable(supabase, t, id, { withPages: false })), linkedBy: manualIds.includes(id) ? 'hand' : 'name' })));
+  // `checked` travels with every price: a screen that uses a price (an order, the door calculator) must ask for a
+  // confirm before it uses one from a table nobody has checked against the page.
+  return Promise.all(ids.map(async (id) => {
+    const l = manual.find((x) => x.table_id === id);
+    const table = await fullTable(supabase, t, id, { withPages: false });
+    return {
+      ...table, linkedBy: l ? 'hand' : 'name',
+      adjust: l && (l.adjust_pct != null || l.adjust_note) ? { pct: l.adjust_pct == null ? null : Number(l.adjust_pct), note: l.adjust_note ?? '' } : null,
+    };
+  }));
 }
 
 function shapeTable(r) {
@@ -52,7 +63,7 @@ function shapeTable(r) {
     id: r.id, vendorId: r.vendor_id, fileId: r.file_id, page: r.page, optionsPage: r.options_page, seq: r.seq,
     title: r.title, styles: r.styles, pricing: r.pricing, rowLabel: r.row_label, columns: r.columns, rowLabels: r.row_labels,
     minSqFt: r.min_sq_ft == null ? null : Number(r.min_sq_ft), notes: r.notes, issues: r.issues,
-    checkedBy: r.checked_by, checkedAt: r.checked_at, editedBy: r.edited_by, editedAt: r.edited_at,
+    checked: !!r.checked_at, checkedBy: r.checked_by, checkedAt: r.checked_at, editedBy: r.edited_by, editedAt: r.edited_at,
   };
 }
 
@@ -282,6 +293,19 @@ export async function handlePriceBooks(req, res, auth, { tbl, tableMode }) {
       if (body.link === 'none') must(await supabase.from(t.links).delete().eq('part_id', p.id).eq('table_id', tb.id));
       else must(await supabase.from(t.links).upsert({ part_id: p.id, table_id: tb.id, how: body.link, created_by: who, created_at: now }, { onConflict: 'part_id,table_id' }));
       return res.status(200).json({ ok: true });
+    }
+
+    // What the book says to add when a style is priced from another style's table:
+    //   POST { partId, tableId, pct, note }   pct = percent (e.g. 10) or null; only on a link set by hand.
+    if (action === 'part-price-adjust' && isPost) {
+      if (!isId(body.partId) || !isId(body.tableId)) return res.status(400).json({ error: 'partId and tableId are required' });
+      const pct = body.pct === null || body.pct === '' || body.pct === undefined ? null : Number(body.pct);
+      if (pct !== null && (!Number.isFinite(pct) || pct < -100 || pct > 1000)) return res.status(400).json({ error: 'pct must be a percent between -100 and 1000, or empty' });
+      const note = typeof body.note === 'string' ? body.note.trim().slice(0, 300) : '';
+      const rows = must(await supabase.from(t.links).update({ adjust_pct: pct, adjust_note: note || null })
+        .eq('part_id', body.partId).eq('table_id', body.tableId).eq('how', 'manual').select('id'));
+      if (!rows.length) return res.status(404).json({ error: 'Only a table linked by hand can carry an adjustment' });
+      return res.status(200).json({ adjust: pct === null && !note ? null : { pct, note } });
     }
 
     return res.status(404).json({ error: 'Not found' });

@@ -149,6 +149,7 @@ Design:
 - Order capture. A photo of a handwritten order becomes text, tied to a job number. Mike or Carlos confirms it on a review screen before anything is created. Parsed text is never trusted on its own.
 - One owner per fact. The module owns what was ordered and for which job. QuickBooks owns the money. Each order stores its QuickBooks purchase order ID, and the PO carries the order number, so either side can find the other.
 - Purchase orders, never bills. A QuickBooks PO does not post to the books. When the vendor invoice arrives, the bookkeeper converts the PO to a bill, and the difference between PO and bill is the reconciliation. The module never writes bills.
+- Unchecked prices. Every price the API returns carries `checked` (its table was compared with the book page). A screen that uses a price (an order, the door calculator) asks for one confirm tap before it uses an unchecked one; nothing is gated at import. A table linked by hand can carry the book's adjustment (`adjust_pct`, `adjust_note` on `dev_part_price_links`), which such a screen applies on top of the table's price.
 - Prices. An order has no price when it is written. The PO amount is an estimate from the catalog or the last price paid. Actual cost arrives with the bill.
 - Failure behavior. If QuickBooks is down or the token refresh fails, the order still saves and the PO is queued and retried. Ordering never waits on accounting.
 - No duplicates. One PO per order, with a stored idempotency key.

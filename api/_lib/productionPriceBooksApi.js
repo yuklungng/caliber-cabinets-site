@@ -201,6 +201,11 @@ export async function handlePriceBooks(req, res, auth, { tbl, tableMode }) {
     // GET ?vendorId=&checked=no&q=&fileId= -> the current tables (summary), most useful first: book order.
     if (action === 'price-tables' && req.method === 'GET') {
       if (!isId(req.query.vendorId)) return res.status(400).json({ error: 'vendorId is required' });
+      // ?count=1: just how many current tables there are and how many are checked, for the tab label.
+      if (req.query.count === '1') {
+        const light = await currentTables(supabase, t, req.query.vendorId, 'id, checked_at');
+        return res.status(200).json({ all: light.length, unchecked: light.filter((r) => !r.checked_at).length });
+      }
       let rows;
       if (req.query.fileId) {
         if (!isId(req.query.fileId)) return res.status(400).json({ error: 'fileId is invalid' });

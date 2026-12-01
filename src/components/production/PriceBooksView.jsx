@@ -236,7 +236,7 @@ export function PricesPanel({ vendorId, onCount }) {
   const [openId, setOpenId] = useState(null);
   const dq = useDebounced(q, 250);
   const load = useCallback(() => call('price-tables', { params: { vendorId, q: dq } })
-    .then((d) => { setData(d); setErr(''); onCount?.(d.unchecked); }).catch((e) => setErr(e.message)), [vendorId, dq, onCount]);
+    .then((d) => { setData(d); setErr(''); onCount?.({ all: d.all, unchecked: d.unchecked }); }).catch((e) => setErr(e.message)), [vendorId, dq, onCount]);
   useEffect(() => { load(); }, [load]);
 
   async function checkMany(ids) {

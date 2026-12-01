@@ -200,8 +200,31 @@ async function allRows(supabase, table, sheetKey, cols) {
  * Writes records for one sheet_key into the raw tables. Never deletes: a row missing on two runs in
  * a row gets removed_at. Old values go to the versions table when a row changes.
  */
-export async function writeRecords({ supabase, t, sheetKey, records }) {
-  const run = await supabase.from(t.runs).insert({ sheet_key: sheetKey }).select('id, started_at').single();
+/** When the Google file last changed as of the last finished run of this sheet, or null. */
+export async function lastSourceModified(supabase, runsTable, sheetKey) {
+  const { data, error } = await supabase.from(runsTable).select('source_modified_at').eq('sheet_key', sheetKey)
+    .not('finished_at', 'is', null).order('started_at', { ascending: false }).limit(1);
+  if (error) throw new Error(`${runsTable}: ${error.message}`);
+  return data?.[0]?.source_modified_at ?? null;
+}
+
+/** True when the sheet's file has not changed since that run (both times known and equal). */
+export function sheetUnchanged(lastModified, modifiedTime) {
+  if (!lastModified || !modifiedTime) return false;
+  const a = Date.parse(lastModified), b = Date.parse(modifiedTime);
+  return Number.isFinite(a) && a === b;
+}
+
+/** Deletes previous raw values older than `days` (the design keeps 30 days). Returns how many went. */
+export async function purgeOldVersions(supabase, versionsTable, days = 30, now = Date.now()) {
+  const cutoff = new Date(now - days * 864e5).toISOString();
+  const { error, count } = await supabase.from(versionsTable).delete({ count: 'exact' }).lt('replaced_at', cutoff);
+  if (error) throw new Error(`${versionsTable}: ${error.message}`);
+  return count ?? 0;
+}
+
+export async function writeRecords({ supabase, t, sheetKey, records, sourceModifiedAt = null }) {
+  const run = await supabase.from(t.runs).insert({ sheet_key: sheetKey, source_modified_at: sourceModifiedAt }).select('id, started_at').single();
   if (run.error) throw new Error(`${t.runs}: ${run.error.message}`);
   const prev = await supabase.from(t.runs).select('started_at').eq('sheet_key', sheetKey)
     .not('finished_at', 'is', null).order('started_at', { ascending: false }).limit(1);

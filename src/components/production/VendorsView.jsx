@@ -264,6 +264,14 @@ function VendorPage({ vendor, canSeePrices, onBack, onChanged, startTab = 'parts
   const [editing, setEditing] = useState(false);
   const [v, setV] = useState(vendor);
   const [reviewCount, setReviewCount] = useState(vendor.unchecked ?? 0);
+  // How many of the vendor's current price tables are checked, shown on the tab before it is opened.
+  useEffect(() => {
+    if (!canSeePrices) return undefined;
+    let live = true;
+    call('price-tables', { params: { vendorId: vendor.id, count: '1' } })
+      .then((d) => live && setPricesCount({ all: d.all, unchecked: d.unchecked })).catch(() => {});
+    return () => { live = false; };
+  }, [vendor.id, canSeePrices]);
   return (
     <div style={{ display: 'grid', gap: '12px' }}>
       <div><button type="button" style={ctl} onClick={onBack}>← All vendors</button></div>
@@ -284,7 +292,7 @@ function VendorPage({ vendor, canSeePrices, onBack, onChanged, startTab = 'parts
       )}
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
         {[['parts', 'Parts'], ['review', `To check${reviewCount ? ` (${reviewCount})` : ''}`],
-          ...(canSeePrices ? [['prices', `Price tables${pricesCount ? ` (${pricesCount} to check)` : ''}`]] : []),
+          ...(canSeePrices ? [['prices', `Price tables${pricesCount?.all ? ` (${pricesCount.all - pricesCount.unchecked} of ${pricesCount.all} checked)` : ''}`]] : []),
           ['files', 'Catalogs & price books']].map(([key, label]) => (
           <button key={key} type="button" aria-pressed={tab === key} onClick={() => setTab(key)} style={tab === key ? primary : ctl}>{label}</button>
         ))}

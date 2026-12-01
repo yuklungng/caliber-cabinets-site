@@ -1,7 +1,7 @@
 // Checks the pure parts of the sheet sync (job numbers, row keys, sections, comments) on made-up rows.
 // Run: node scripts/test-production-sync.mjs
 import assert from 'node:assert/strict';
-import { parseJobNumbers, buildRecords, buildCommentRecords, addLinkColumn, stableId, summarize, tempJobRef } from '../api/_lib/productionSync.js';
+import { parseJobNumbers, buildRecords, buildCommentRecords, addLinkColumn, stableId, summarize, tempJobRef, sheetUnchanged, purgeOldVersions } from '../api/_lib/productionSync.js';
 
 let failed = 0;
 const check = (name, fn) => {
@@ -119,6 +119,28 @@ check('temporary job ref: year + first two words, same name and year group toget
   assert.equal(tempJobRef('Smith', ''), 'TXX-SMITH');
   assert.equal(tempJobRef('', '06/03/17'), 'T17-UNKNOWN');
 });
+
+check('a sheet is skipped only when both modified times are known and equal', () => {
+  assert.equal(sheetUnchanged('2026-11-20T22:39:53.000Z', '2026-11-20T22:39:53Z'), true);
+  assert.equal(sheetUnchanged('2026-11-20T22:39:53+00:00', '2026-11-20T22:39:53.000Z'), true);
+  assert.equal(sheetUnchanged('2026-11-20T22:39:53Z', '2026-11-21T08:00:00Z'), false);
+  assert.equal(sheetUnchanged(null, '2026-11-20T22:39:53Z'), false); // first run with the new column
+  assert.equal(sheetUnchanged('2026-11-20T22:39:53Z', null), false);
+  assert.equal(sheetUnchanged('garbage', 'garbage'), false);
+});
+
+{
+  let seen = null;
+  const fake = { from: (table) => ({ delete: (opts) => ({ lt: async (col, val) => { seen = { table, opts, col, val }; return { error: null, count: 3 }; } }) }) };
+  const n = await purgeOldVersions(fake, 'dev_sheet_row_versions', 30, Date.parse('2026-12-31T00:00:00Z'));
+  check('row versions older than 30 days are deleted by replaced_at', () => {
+    assert.equal(n, 3);
+    assert.equal(seen.table, 'dev_sheet_row_versions');
+    assert.equal(seen.col, 'replaced_at');
+    assert.equal(seen.val, '2026-12-01T00:00:00.000Z');
+    assert.deepEqual(seen.opts, { count: 'exact' });
+  });
+}
 
 console.log(failed ? `\n${failed} FAILED` : '\nALL PASSED');
 process.exit(failed ? 1 : 0);

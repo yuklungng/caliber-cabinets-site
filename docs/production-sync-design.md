@@ -35,7 +35,8 @@ The sheets have no stable key. Rows get inserted, sorted and copied, and job num
 ## Tables (RLS on, no policies, service role only)
 
 - `sheet_rows_raw`: sheet_key, row_id, row_number, raw jsonb, content_hash, first_seen_at, last_seen_at, removed_at.
-- `sheet_row_versions`: previous raw values for the last 30 days, so any row can be reconstructed.
+- `sheet_row_versions`: previous raw values for the last 30 days, so any row can be reconstructed. Every committed sync deletes versions older than 30 days.
+- Unchanged sheets: each run stores the Google file's modified time (`sync_runs.source_modified_at`); a sync whose file has the same time as the last finished run of that sheet is skipped without reading it. `force=1` reads it anyway.
 - `sync_runs`: started_at, finished_at, sheet_key, rows_seen, inserted, updated, removed, errors.
 - `sync_exceptions`: sheet_key, row_id, code, detail, resolved_at.
 - `production_jobs`, `install_events`, `hardware_orders`: normalized tables, fully derived from raw, never edited in the app before cutover, so they can be dropped and rebuilt. Shapes are decided at review stage 1.

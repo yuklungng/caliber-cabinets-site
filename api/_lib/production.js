@@ -1,7 +1,7 @@
 /* global process */
 import { isReadOnlyPreview } from './readonly.js';
 import { isSheetsConfigured, listSharedSpreadsheets, listTabs, readAllRows, readColumnLinks, readTopRows, serviceAccountEmail } from './googleSheets.js';
-import { SHEETS, addLinkColumn, buildRecords,buildCommentRecords, summarize, writeRecords } from './productionSync.js';
+import { SHEETS, addLinkColumn, buildRecords, buildCommentRecords, lastSourceModified, purgeOldVersions, sheetUnchanged, summarize, writeRecords } from './productionSync.js';
 import { MANUAL_LINE_BASE, NORMALIZERS, cleanPartInput, hardwarePartRows, matchOrdersToJobs, readRawRows, summarizeNormalized, writeHardwareParts, writeNormalized } from './productionNormalize.js';
 import { INSTALL_STEPS, applyAliases, buildJobList, orphanOrders, readAll } from './productionJobs.js';
 import { DEAL_SYSTEM, candidateOptions, cleanDecision, cleanInvoiceEdit, dealIdsToName, invoiceAliases, resolveInvoices, resolveLinks, scheduleGroups } from './productionLinks.js';
@@ -181,6 +181,21 @@ export async function handleProduction(req, res, auth) {
     try {
       const files = (await listSharedSpreadsheets()).filter((f) => /dev copy/i.test(f.name) && cfg.spreadsheet.test(f.name));
       if (files.length !== 1) return res.status(404).json({ error: `expected one DEV COPY sheet for ${sheetKey}, found ${files.length}` });
+      const modifiedTime = files[0].modifiedTime ?? null;
+      let supabase = null;
+      let t = null;
+      let versionsPurged = 0;
+      if (commit) {
+        const { createClient } = await import('@supabase/supabase-js');
+        supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+        t = { raw: tbl('sheet_rows_raw'), versions: tbl('sheet_row_versions'), runs: tbl('sync_runs'), exceptions: tbl('sync_exceptions') };
+        // Previous raw values are kept for 30 days (docs/production-sync-design.md); older ones go on every sync.
+        versionsPurged = await purgeOldVersions(supabase, t.versions);
+        // A sheet whose file has not changed since the last finished run is not read again (?force=1 reads it anyway).
+        if (req.query.force !== '1' && sheetUnchanged(await lastSourceModified(supabase, t.runs, sheetKey), modifiedTime)) {
+          return res.status(200).json({ sheet: sheetKey, mode: 'commit', skipped: 'unchanged since the last sync', modifiedTime, versionsPurged });
+        }
+      }
       const tabs = await listTabs(files[0].id);
       const main = tabs.find((t) => t.title === cfg.tab);
       if (!main) return res.status(404).json({ error: 'tab not found: ' + cfg.tab });
@@ -196,12 +211,11 @@ export async function handleProduction(req, res, auth) {
       const comments = buildCommentRecords(sheetKey, commentRows, records);
       const out = { sheet: sheetKey, mode: commit ? 'commit' : 'dry-run', jobs: summarize(records, stats), comments: summarize(comments, {}) };
       if (commit) {
-        const { createClient } = await import('@supabase/supabase-js');
-        const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
-        const t = { raw: tbl('sheet_rows_raw'), versions: tbl('sheet_row_versions'), runs: tbl('sync_runs'), exceptions: tbl('sync_exceptions') };
+        out.modifiedTime = modifiedTime;
+        out.versionsPurged = versionsPurged;
         out.written = {
-          jobs: await writeRecords({ supabase, t, sheetKey, records }),
-          comments: await writeRecords({ supabase, t, sheetKey: sheetKey + '_comments', records: comments }),
+          jobs: await writeRecords({ supabase, t, sheetKey, records, sourceModifiedAt: modifiedTime }),
+          comments: await writeRecords({ supabase, t, sheetKey: sheetKey + '_comments', records: comments, sourceModifiedAt: modifiedTime }),
         };
       }
       return res.status(200).json(out);

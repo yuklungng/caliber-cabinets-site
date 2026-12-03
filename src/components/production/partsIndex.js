@@ -30,6 +30,8 @@ export function flattenOrders(jobs, orphans = []) {
         receivedText: o.receivedText ?? null,
         status: o.status ?? null,
         photoUrl: o.photoUrl ?? null,
+        captured: o.captured ?? null,
+        orderId: o.id ?? null,
         notes: o.notes ?? null,
         parts: o.parts ?? [],
       });

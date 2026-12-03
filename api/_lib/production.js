@@ -9,6 +9,13 @@ import { batchGetDealNames, getAllPipelineDeals } from './hubspot.js';
 import { handleVendors, isVendorAction } from './productionVendorsApi.js';
 import { handlePriceBooks, isPriceBookAction } from './productionPriceBooksApi.js';
 
+// A saved phone capture in the shape of a dev_hardware_orders row, for the job list.
+const captureAsOrder = (c) => ({
+  source_row_id: c.id, job_ref: c.job_ref, job_name: null, order_text: '', ordered_on: null, ordered_text: null,
+  received_on: null, received_text: null, status: null, notes: null, photo_url: null,
+  captured: { by: c.saved_by ?? c.created_by, at: c.saved_at ?? c.created_at },
+});
+
 const SCHEDULE_COLS = 'hubspot_deal_id, room, stage, label, qb_invoice_number, invoice_date, paid_date, qb_paid_amount';
 
 // Display name for a deal, the way Financial Management shows it: the contact's name, else the deal name.
@@ -51,6 +58,7 @@ const TABLES = [
   'price_cells',
   'price_adders',
   'part_price_links',
+  'order_captures',
 ];
 
 export const isProductionModuleEnabled = () => process.env.PRODUCTION_MODULE_ENABLED === '1';
@@ -230,7 +238,7 @@ export async function handleProduction(req, res, auth) {
       const { createClient } = await import('@supabase/supabase-js');
       const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
       const live = (q) => q.is('removed_at', null);
-      const [jobs, installs0, hardware0, raw, parts, ticks, invoiceRows] = await Promise.all([
+      const [jobs, installs0, hardwareSheet, raw, parts, ticks, invoiceRows, captures] = await Promise.all([
         readAll(supabase, tbl('production_jobs'), '*', live),
         readAll(supabase, tbl('install_events'), '*', live),
         readAll(supabase, tbl('hardware_orders'), 'source_row_id, job_ref, job_name, order_text, ordered_on, ordered_text, received_on, received_text, status, notes, photo_url', live),
@@ -240,7 +248,11 @@ export async function handleProduction(req, res, auth) {
         readAll(supabase, tbl('job_step_ticks'), 'job_row_id, step, done, ticked_by, ticked_at').catch(() => []),
         // A job's extra invoices (db/production/008). If they cannot be read, each job has its own number only.
         readAll(supabase, tbl('job_invoices'), 'job_ref, invoice_number, is_primary, source, added_by, added_at', live).catch(() => []),
+        // Parts lists saved from the phone (db/production/013). If they cannot be read, the sheet's orders still show.
+        readAll(supabase, tbl('order_captures'), 'id, job_ref, created_by, created_at, saved_by, saved_at', (q) => live(q).eq('status', 'saved')).catch(() => []),
       ]);
+      // A saved capture is shown as one more hardware order on its job, with its parts in dev_hardware_parts.
+      const hardware0 = [...hardwareSheet, ...captures.map(captureAsOrder)];
       // Rows the sheets file under a job's secondary invoice number (e.g. #1235) show on that job (#1234).
       const aliases = invoiceAliases(invoiceRows, new Set(jobs.map((j) => j.job_ref)));
       const installs = applyAliases(installs0, aliases);
@@ -542,9 +554,15 @@ export async function handleProduction(req, res, auth) {
       }
 
       if (!isId(body.orderId)) return res.status(400).json({ error: 'id or orderId is required' });
-      const { data: order, error: orderErr } = await supabase.from(tbl('hardware_orders'))
+      let { data: order, error: orderErr } = await supabase.from(tbl('hardware_orders'))
         .select('source_row_id, job_ref').eq('source_row_id', body.orderId).maybeSingle();
       if (orderErr) throw new Error(orderErr.message);
+      if (!order) { // a parts list saved from the phone is an order too
+        const { data: cap, error: capErr } = await supabase.from(tbl('order_captures'))
+          .select('id, job_ref').eq('id', body.orderId).eq('status', 'saved').is('removed_at', null).maybeSingle();
+        if (capErr) throw new Error(capErr.message);
+        if (cap) order = { source_row_id: cap.id, job_ref: cap.job_ref };
+      }
       if (!order) return res.status(404).json({ error: 'Hardware order not found' });
       const { data: last, error: lastErr } = await supabase.from(parts)
         .select('line_no').eq('order_source_row_id', order.source_row_id).order('line_no', { ascending: false }).limit(1);

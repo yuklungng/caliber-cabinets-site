@@ -209,7 +209,7 @@ export async function writeHardwareParts({ supabase, table, rows }) {
     upserts.push({ ...r, updated_at: now });
   }
   for (const [key, e] of existing) {
-    if (seen.has(key) || e.removed_at || e.edited || e.source === 'manual') continue;
+    if (seen.has(key) || e.removed_at || e.edited || e.source === 'manual' || e.source === 'capture') continue; // only sheet lines follow the sheet
     removed++;
     upserts.push({ order_source_row_id: e.order_source_row_id, job_ref: e.job_ref, line_no: e.line_no, qty: e.qty, part_name: e.part_name, raw_line: e.raw_line, removed_at: now, updated_at: now });
   }

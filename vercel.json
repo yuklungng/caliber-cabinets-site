@@ -27,6 +27,13 @@
     { "source": "/hello-world/",    "destination": "/",                             "permanent": true },
     { "source": "/index.html",      "destination": "/",                             "permanent": true }
   ],
+  "functions": {
+    "api/production-capture.js": {
+      "maxDuration": 60,
+      "includeFiles": "{api/_lib/ocr/models/**,node_modules/onnxruntime-node/bin/napi-v6/linux/x64/**}",
+      "excludeFiles": "node_modules/onnxruntime-node/bin/napi-v6/{win32,darwin,linux/arm64}/**"
+    }
+  },
   "rewrites": [
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]

@@ -1,0 +1,194 @@
+/* global process, Buffer */
+/**
+ * Parts lists captured with a phone camera (db/production/013, "Schema Sketch - Parts List Capture from iPhone").
+ * Served by api/production-capture.js, its own function so only it carries the OCR models' size and memory.
+ *
+ * The phone uploads the photo straight to the private dev-order-photos bucket with a one-time link; the server
+ * reads it with the PaddleOCR models in ./ocr (no AI service, no key). Nothing reaches a job until Mike reviews
+ * the lines and saves them: then they become dev_hardware_parts rows (source 'capture', order_source_row_id = the
+ * capture's id) and the job card shows them as one more hardware order. The Google Sheets are never written.
+ *
+ *   GET  captures                                 open captures (reading, review, failed), newest first
+ *   POST capture-start                            new capture + one-time upload link for its photo
+ *   POST capture-read     { id }                  read the photo; lines, catalog matches and a suggested job
+ *   GET  capture-get      ?id=                    one capture with a signed photo link
+ *   POST capture-save     { id, jobRef, lines }   write the lines to the job (once)
+ *   POST capture-discard  { id }                  soft-delete the capture and delete its photo
+ */
+import { matchPart } from './ocr/rules.js';
+
+export const PHOTO_BUCKET = 'dev-order-photos';
+const LINK_SECONDS = 3600;
+const MAX_LINES = 200;
+const MAX_TEXT = 300;
+const MATCH_HOW = new Set(['item_number', 'name', 'manual']);
+const isId = (v) => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v);
+const must = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
+
+async function client() {
+  const { createClient } = await import('@supabase/supabase-js');
+  return createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+/** Active vendor catalog parts, for matching: [{ id, item_number, name, vendor_id }] and a lookup with vendor names. */
+async function catalog(supabase, tbl) {
+  const parts = [];
+  for (let from = 0; ; from += 1000) {
+    const data = must(await supabase.from(tbl('vendor_parts')).select('id, item_number, name, vendor_id')
+      .is('removed_at', null).neq('status', 'rejected').range(from, from + 999));
+    parts.push(...data);
+    if (data.length < 1000) break;
+  }
+  const vendors = must(await supabase.from(tbl('vendors')).select('id, name'));
+  const vendorName = new Map(vendors.map((v) => [v.id, v.name]));
+  const byId = new Map(parts.map((p) => [p.id, { id: p.id, itemNumber: p.item_number, name: p.name, vendor: vendorName.get(p.vendor_id) ?? null }]));
+  return { parts, byId };
+}
+
+const shapeCapture = (c, extra = {}) => ({
+  id: c.id, status: c.status, jobRef: c.job_ref, firstLine: c.first_line,
+  jobNumber: c.read_lines?.jobNumber ?? null, suggestedJobRef: c.read_lines?.suggestedJobRef ?? null,
+  lines: c.read_lines?.items ?? [], reader: c.reader, readMs: c.read_ms, error: c.error,
+  createdBy: c.created_by, createdAt: c.created_at, savedBy: c.saved_by, savedAt: c.saved_at,
+  ...extra,
+});
+
+/** Checks the lines Mike saves. Returns [{ qty, text, raw, partId, how }] or throws an Error fit to show. */
+export function cleanSaveLines(lines) {
+  if (!Array.isArray(lines) || !lines.length) throw new Error('There are no lines to save');
+  if (lines.length > MAX_LINES) throw new Error(`A list can have up to ${MAX_LINES} lines`);
+  return lines.map((l, i) => {
+    const text = String(l?.text ?? '').replace(/\s+/g, ' ').trim();
+    if (!text) throw new Error(`Line ${i + 1} has no text`);
+    if (text.length > MAX_TEXT) throw new Error(`Line ${i + 1} is too long (${MAX_TEXT} characters at most)`);
+    let qty = l?.qty;
+    if (qty === '' || qty === undefined) qty = null;
+    if (qty !== null) {
+      qty = Number(qty);
+      if (!Number.isInteger(qty) || qty < 0 || qty > 999) throw new Error(`Line ${i + 1}: quantity must be a whole number from 0 to 999`);
+    }
+    const partId = l?.partId ?? null;
+    if (partId !== null && !isId(partId)) throw new Error(`Line ${i + 1}: the catalog part is invalid`);
+    const how = partId ? (MATCH_HOW.has(l?.how) ? l.how : 'manual') : null;
+    return { qty, text, raw: String(l?.raw ?? '').slice(0, MAX_TEXT), partId, how };
+  });
+}
+
+export async function handleCapture(req, res, auth, { tbl, tableMode }) {
+  const action = req.query?.action;
+  const isPost = req.method === 'POST';
+  if (isPost && tableMode() !== 'dev') return res.status(403).json({ error: 'Captures write only to dev_ tables for now' });
+  const t = tbl('order_captures');
+  const who = String(auth.user?.name ?? auth.user?.email ?? 'admin');
+  const now = new Date().toISOString();
+  const body = req.body ?? {};
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const supabase = await client();
+    const load = async (id) => must(await supabase.from(t).select('*').eq('id', id).is('removed_at', null).maybeSingle());
+
+    if (action === 'captures' && req.method === 'GET') {
+      const rows = must(await supabase.from(t).select('*').is('removed_at', null)
+        .in('status', ['reading', 'review', 'failed']).order('created_at', { ascending: false }).limit(30));
+      return res.status(200).json({ captures: rows.map((c) => shapeCapture(c, { lines: undefined, lineCount: c.read_lines?.items?.length ?? 0 })) });
+    }
+
+    if (action === 'capture-start' && isPost) {
+      const id = crypto.randomUUID();
+      const path = `${id}/photo.jpg`;
+      must(await supabase.from(t).insert({ id, photo_path: path, status: 'reading', created_by: who }));
+      const { data: up, error } = await supabase.storage.from(PHOTO_BUCKET).createSignedUploadUrl(path);
+      if (error) {
+        await supabase.from(t).update({ status: 'failed', error: 'Could not start the upload' }).eq('id', id);
+        throw new Error(error.message);
+      }
+      return res.status(200).json({ capture: { id }, upload: { url: up.signedUrl, path } });
+    }
+
+    if (action === 'capture-read' && isPost) {
+      if (!isId(body.id)) return res.status(400).json({ error: 'id is required' });
+      const cap = await load(body.id);
+      if (!cap) return res.status(404).json({ error: 'Capture not found' });
+      if (!['reading', 'failed', 'review'].includes(cap.status)) return res.status(409).json({ error: 'This capture is already saved' });
+      const { data: blob, error: dlErr } = await supabase.storage.from(PHOTO_BUCKET).download(cap.photo_path);
+      if (dlErr || !blob) return res.status(400).json({ error: 'The photo has not been uploaded yet' });
+      try {
+        const { readList, READER_VERSION } = await import('./ocr/reader.js');
+        const read = await readList(Buffer.from(await blob.arrayBuffer()));
+        const { parts, byId } = await catalog(supabase, tbl);
+        const items = read.items.map((it) => {
+          const m = matchPart(it.text, parts);
+          return { ...it, match: m ? { ...byId.get(m.partId), how: m.how } : null };
+        });
+        let suggestedJobRef = null;
+        if (read.jobNumber) {
+          const job = must(await supabase.from(tbl('production_jobs')).select('job_ref')
+            .eq('job_number', read.jobNumber).is('removed_at', null).limit(1).maybeSingle());
+          suggestedJobRef = job?.job_ref ?? null;
+        }
+        const readLines = { jobLine: read.jobLine, jobNumber: read.jobNumber, suggestedJobRef, items, size: read.size };
+        const row = must(await supabase.from(t).update({
+          status: 'review', first_line: read.jobLine, read_lines: readLines, reader: READER_VERSION, read_ms: read.ms,
+          error: null, job_ref: cap.job_ref ?? suggestedJobRef,
+        }).eq('id', cap.id).select('*').single());
+        return res.status(200).json({ capture: shapeCapture(row) });
+      } catch (e) {
+        await supabase.from(t).update({ status: 'failed', error: String(e.message ?? e).slice(0, 500) }).eq('id', cap.id);
+        throw e;
+      }
+    }
+
+    if (action === 'capture-get' && req.method === 'GET') {
+      const id = req.query.id;
+      if (!isId(id)) return res.status(400).json({ error: 'id is required' });
+      const cap = await load(id);
+      if (!cap) return res.status(404).json({ error: 'Capture not found' });
+      const { data: link } = await supabase.storage.from(PHOTO_BUCKET).createSignedUrl(cap.photo_path, LINK_SECONDS);
+      return res.status(200).json({ capture: shapeCapture(cap, { photoUrl: link?.signedUrl ?? null }) });
+    }
+
+    if (action === 'capture-save' && isPost) {
+      if (!isId(body.id)) return res.status(400).json({ error: 'id is required' });
+      let lines;
+      try { lines = cleanSaveLines(body.lines); } catch (e) { return res.status(400).json({ error: e.message }); }
+      const jobRef = String(body.jobRef ?? '').trim();
+      if (!jobRef) return res.status(400).json({ error: 'Pick the job this list is for' });
+      const job = must(await supabase.from(tbl('production_jobs')).select('job_ref').eq('job_ref', jobRef).is('removed_at', null).limit(1).maybeSingle());
+      if (!job) return res.status(400).json({ error: `Job ${jobRef} was not found` });
+      const partIds = [...new Set(lines.map((l) => l.partId).filter(Boolean))];
+      if (partIds.length) {
+        const found = must(await supabase.from(tbl('vendor_parts')).select('id').in('id', partIds));
+        if (found.length !== partIds.length) return res.status(400).json({ error: 'A catalog part on this list no longer exists' });
+      }
+      // Claim the capture first, so a second tap (or a second phone) cannot write the lines twice.
+      const claimed = must(await supabase.from(t).update({ status: 'saved', job_ref: jobRef, saved_by: who, saved_at: now })
+        .eq('id', body.id).eq('status', 'review').is('removed_at', null).select('id'));
+      if (!claimed.length) return res.status(409).json({ error: 'This capture was already saved or discarded' });
+      const { error } = await supabase.from(tbl('hardware_parts')).insert(lines.map((l, i) => ({
+        order_source_row_id: body.id, job_ref: jobRef, line_no: i + 1, qty: l.qty, part_name: l.text, raw_line: l.raw,
+        source: 'capture', vendor_part_id: l.partId, match_how: l.how, created_at: now, updated_at: now,
+      })));
+      if (error) {
+        await supabase.from(t).update({ status: 'review', saved_by: null, saved_at: null }).eq('id', body.id);
+        throw new Error(error.message);
+      }
+      return res.status(200).json({ saved: { id: body.id, jobRef, lines: lines.length } });
+    }
+
+    if (action === 'capture-discard' && isPost) {
+      if (!isId(body.id)) return res.status(400).json({ error: 'id is required' });
+      const cap = await load(body.id);
+      if (!cap) return res.status(404).json({ error: 'Capture not found' });
+      if (cap.status === 'saved') return res.status(409).json({ error: 'A saved list is changed on the job card, not discarded' });
+      must(await supabase.from(t).update({ status: 'discarded', removed_at: now }).eq('id', cap.id));
+      await supabase.storage.from(PHOTO_BUCKET).remove([cap.photo_path]); // a photo left behind is harmless
+      return res.status(200).json({ discarded: cap.id });
+    }
+
+    return res.status(400).json({ error: 'Unknown capture action' });
+  } catch (e) {
+    console.error('[production-capture]', action, e);
+    return res.status(500).json({ error: String(e.message ?? e) });
+  }
+}

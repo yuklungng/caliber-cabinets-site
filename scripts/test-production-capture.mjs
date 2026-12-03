@@ -1,0 +1,89 @@
+// Checks the pure parts of the phone capture (quantity rules, job number, catalog matching, save checks).
+// Run: node scripts/test-production-capture.mjs
+// Add --read <photo> to also run the OCR models on one photo and print what they read (needs the models in api/_lib/ocr/models).
+import assert from 'node:assert/strict';
+import { acceptRetry, jobNumberOf, likelyQty, matchPart, parseQty } from '../api/_lib/ocr/rules.js';
+import { cleanSaveLines } from '../api/_lib/productionCapture.js';
+
+let failed = 0;
+const check = (name, fn) => {
+  try { fn(); console.log('ok  ', name); } catch (e) { failed++; console.log('FAIL', name, '-', e.message); }
+};
+
+check('clear quantities: "N)" and "(N)"', () => {
+  assert.deepEqual(parseQty('18) 21" Grass Guides'), { qty: 18, rest: '21" Grass Guides' });
+  assert.deepEqual(parseQty('(6) 24" Grass Guides'), { qty: 6, rest: '24" Grass Guides' });
+  assert.deepEqual(parseQty('7)21" Grass'), { qty: 7, rest: '21" Grass' });
+  assert.equal(parseQty('1b) 21" Grass Guides'), null);
+  assert.equal(parseQty('1234) too long'), null);
+});
+
+check('likely quantities follow the migration repairs, never guess a trailing 2', () => {
+  assert.equal(likelyQty('3.) 21" Guides').qty, 3);
+  assert.equal(likelyQty('D 21" Guides').qty, 1);
+  assert.deepEqual(likelyQty('1518" Grass Guides'), { qty: 15, rest: '18" Grass Guides', why: 'split size' });
+  assert.equal(likelyQty('2448-BCSC-9C pullout').qty, 2);
+  assert.equal(likelyQty('12 18" Guides'), null); // 1) or 12)? left for Mike
+  assert.equal(likelyQty('6 Hinges').qty, 6);
+  assert.equal(likelyQty('Hinges'), null);
+});
+
+check('retry accepted only when the text after the quantity matches', () => {
+  assert.deepEqual(acceptRetry('1 21" Grass Guides', '1) 21" Gr'), { qty: 1, rest: '21" Grass Guides' });
+  assert.equal(acceptRetry('1b 21" Grass Guides', '1) 21" Gr'), null); // tested rule: a stray letter after the number blocks it
+  assert.equal(acceptRetry('1b 21" Grass Guides', '4) Hinges'), null);
+  assert.equal(acceptRetry('1b 21" Grass Guides', 'no quantity'), null);
+});
+
+check('job number from the first line', () => {
+  assert.equal(jobNumberOf('#6340-Piekarczyk'), '6340');
+  assert.equal(jobNumberOf('6291 Smith'), '6291');
+  assert.equal(jobNumberOf('ESTRADA MAIN HOUSE'), null);
+  assert.equal(jobNumberOf('# 12345 x'), '12345');
+  assert.equal(jobNumberOf('#634012'), null);
+});
+
+const parts = [
+  { id: 'a', item_number: '4WCT-3', name: 'Cutlery Tray', vendor_id: 'v' },
+  { id: 'b', item_number: '448-BCSC-9C', name: 'Base Pullout', vendor_id: 'v' },
+  { id: 'c', item_number: null, name: 'Grass Guides 21"', vendor_id: 'v' },
+  { id: 'd', item_number: null, name: 'Grass Guides 24"', vendor_id: 'v' },
+  { id: 'e', item_number: 'AB', name: 'Hinge', vendor_id: 'v' },
+];
+
+check('catalog match: item number first, then all name words, single winner only', () => {
+  assert.deepEqual(matchPart('4WCT-3 CUTLERY TRAYS', parts), { partId: 'a', how: 'item_number' });
+  assert.deepEqual(matchPart('448 BCSC 9C pullout organizer', parts), { partId: 'b', how: 'item_number' });
+  assert.deepEqual(matchPart('21" GRASS Guides (stock)', parts), { partId: 'c', how: 'name' });
+  assert.equal(matchPart('Grass Guides', parts), null); // which size? flagged
+  assert.equal(matchPart('AB hinge plate', parts), null); // 2-character item numbers are too loose to trust; one-word names too
+  assert.equal(matchPart('', parts), null);
+});
+
+check('save checks', () => {
+  const ok = cleanSaveLines([{ qty: '4', text: '  21" Grass   Guides ', raw: '4) 21" Grass Guides' }, { qty: '', text: 'Hinges', partId: null }]);
+  assert.deepEqual(ok[0], { qty: 4, text: '21" Grass Guides', raw: '4) 21" Grass Guides', partId: null, how: null });
+  assert.equal(ok[1].qty, null);
+  const id = '00000000-0000-4000-8000-000000000000';
+  assert.equal(cleanSaveLines([{ qty: 1, text: 'x', partId: id, how: 'name' }])[0].how, 'name');
+  assert.equal(cleanSaveLines([{ qty: 1, text: 'x', partId: id, how: 'bogus' }])[0].how, 'manual');
+  assert.throws(() => cleanSaveLines([]), /no lines/);
+  assert.throws(() => cleanSaveLines([{ qty: 1000, text: 'x' }]), /0 to 999/);
+  assert.throws(() => cleanSaveLines([{ qty: 1.5, text: 'x' }]), /whole number/);
+  assert.throws(() => cleanSaveLines([{ qty: 1, text: '   ' }]), /no text/);
+  assert.throws(() => cleanSaveLines([{ qty: 1, text: 'x'.repeat(301) }]), /too long/);
+  assert.throws(() => cleanSaveLines([{ qty: 1, text: 'x', partId: 'nope' }]), /invalid/);
+  assert.throws(() => cleanSaveLines(Array.from({ length: 201 }, () => ({ text: 'x' }))), /up to 200/);
+});
+
+const at = process.argv.indexOf('--read');
+if (at > 0) {
+  const fs = await import('node:fs');
+  const { readList } = await import('../api/_lib/ocr/reader.js');
+  const r = await readList(fs.readFileSync(process.argv[at + 1]));
+  console.log(`\nread in ${r.ms} ms, job line "${r.jobLine}" (job ${r.jobNumber ?? 'not read'})`);
+  for (const it of r.items) console.log(String(it.qty ?? '?').padStart(4), it.qtyClear ? '      ' : it.qtyLikely ? 'likely' : 'CHECK ', it.text);
+}
+
+console.log(failed ? `\n${failed} FAILED` : '\nALL PASSED');
+process.exit(failed ? 1 : 0);

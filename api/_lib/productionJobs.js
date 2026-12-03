@@ -65,6 +65,7 @@ const shapeOrder = (o, partsOf) => ({
   orderedOn: o.ordered_on ?? null, orderedText: o.ordered_text ?? null,
   receivedOn: o.received_on ?? null, receivedText: o.received_text ?? null,
   status: o.status ?? null, notes: o.notes ?? null, photoUrl: o.photo_url ?? null,
+  captured: o.captured ?? null, // { by, at } for a parts list saved from the phone (its photo opens through capture-get)
 });
 
 /**

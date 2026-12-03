@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { STATIONS, activeJobs, jobStations, nextVisit, stationCounts } from './shopStages.js';
 import { todayIso, weekDays } from './weekSchedule.js';
+import { openCapturePhoto } from './captureLib.js';
 
 // Shop view of the Production module: the simple, large-print screen for the people in the shop.
 // It shows where every job is on the production line, what goes out this week, and one job's colors, dates and
@@ -304,9 +305,12 @@ function JobDetail({ job, onBack, onStep }) {
             return (
               <div key={o.id ?? i} style={{ borderTop: i ? '1px solid #f5f5f4' : 0, paddingTop: i ? '10px' : 0, marginTop: i ? '10px' : 0 }}>
                 <div style={{ fontSize: '14px', color: '#78716c', marginBottom: '6px' }}>
-                  Ordered {fmtDate(o.orderedOn, o.orderedText, { month: 'short', day: 'numeric', year: 'numeric' }) || '(no date)'}
+                  {o.captured
+                    ? `Captured on phone ${new Date(o.captured.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
+                    : `Ordered ${fmtDate(o.orderedOn, o.orderedText, { month: 'short', day: 'numeric', year: 'numeric' }) || '(no date)'}`}
                   {received && <span style={{ color: GREEN, fontWeight: 600 }}> · Received ✓</span>}
                   {o.photoUrl && <> · <a href={o.photoUrl} target="_blank" rel="noopener noreferrer" style={{ color: AMBER }}>Photo</a></>}
+                  {o.captured && <> · <button type="button" onClick={() => openCapturePhoto(o.id)} style={{ color: AMBER, background: 'none', border: 0, padding: 0, textDecoration: 'underline', cursor: 'pointer', font: 'inherit' }}>Photo</button></>}
                 </div>
                 {o.parts.map((p, k) => (
                   <div key={p.id ?? k} style={{ display: 'flex', gap: '10px', fontSize: '17px', padding: '3px 0' }}>

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { addDays, jobTouchesYear, mondayOf, todayIso, weekDays } from './weekSchedule.js';
 import ShopView from './ShopView.jsx';
 import VendorsView from './VendorsView.jsx';
+import CaptureView from './CaptureView.jsx';
+import { openCapturePhoto } from './captureLib.js';
 import { UNUSUAL_QTY, daysBefore, flattenOrders, isReceived, ordersSince, qtyToCheck, searchParts } from './partsIndex.js';
 
 // Job list for the Production module. Data comes from the tidy tables the sheet sync fills
@@ -543,13 +545,20 @@ function JobCard({ job, open, onToggle, onParts, onLinked }) {
                 return (
                   <div key={i} style={{ border: '1px solid #f3f4f6', borderRadius: '6px', padding: '8px 10px', marginBottom: '6px', fontSize: '13px', color: '#374151' }}>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', fontSize: '12px', color: '#6b7280', marginBottom: o.parts.length || o.notes ? '4px' : 0 }}>
-                      <span>Ordered: {fmtDate(o.orderedOn, o.orderedText) || 'no date'}</span>
+                      {o.captured
+                        ? <span>Captured on phone {new Date(o.captured.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} by {o.captured.by}</span>
+                        : <span>Ordered: {fmtDate(o.orderedOn, o.orderedText) || 'no date'}</span>}
                       <span>{received ? `Received: ${received}` : 'Not marked received'}</span>
                       {o.status && <span>Status: {o.status}</span>}
                     </div>
                     {o.photoUrl && (
                       <div style={{ margin: '0 0 4px' }}>
                         <a href={o.photoUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: '12px', color: '#b45309' }}>View photo</a>
+                      </div>
+                    )}
+                    {o.captured && (
+                      <div style={{ margin: '0 0 4px' }}>
+                        <button type="button" onClick={() => openCapturePhoto(o.id)} style={{ fontSize: '12px', color: '#b45309', background: 'none', border: 0, padding: 0, textDecoration: 'underline', cursor: 'pointer' }}>View photo</button>
                       </div>
                     )}
                     <PartsList order={o} onChange={(fn) => onParts(i, fn)} />
@@ -693,11 +702,12 @@ function PartsView({ jobs, orphans, onOpenJob }) {
             <div key={o.key} style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '10px 12px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'baseline', flexWrap: 'wrap' }}>
                 <JobName order={o} onOpenJob={onOpenJob} />
-                <span style={{ fontSize: '12px', color: '#6b7280' }}>Ordered {fmtDate(o.orderedOn, o.orderedText) || 'no date'}</span>
+                <span style={{ fontSize: '12px', color: '#6b7280' }}>{o.captured ? `Captured on phone ${new Date(o.captured.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : `Ordered ${fmtDate(o.orderedOn, o.orderedText) || 'no date'}`}</span>
               </div>
               <div style={{ margin: '6px 0', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
                 <ReceivedChip order={o} />
                 {o.photoUrl && <a href={o.photoUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: '12px', color: '#b45309' }}>View photo</a>}
+                {o.captured && <button type="button" onClick={() => openCapturePhoto(o.orderId)} style={{ fontSize: '12px', color: '#b45309', background: 'none', border: 0, padding: 0, textDecoration: 'underline', cursor: 'pointer' }}>View photo</button>}
               </div>
               {o.parts.length > 0 ? (
                 <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', color: '#374151' }}>
@@ -724,6 +734,7 @@ export default function ProductionView() {
   const [sortKey, setSortKey] = useState('newest');
   const [openId, setOpenId] = useState(null);
   const [view, setView] = useState('jobs'); // 'jobs' | 'week' | 'parts' | 'vendors'
+  const [capturing, setCapturing] = useState(false); // the phone capture screen (CaptureView.jsx)
   // 'shop' (simple, large print, the default) or 'office' (every tool). Remembered per browser.
   const [mode, setModeState] = useState(() => { try { return localStorage.getItem('production_mode') === 'office' ? 'office' : 'shop'; } catch { return 'shop'; } });
   const setMode = (m) => { setModeState(m); try { localStorage.setItem('production_mode', m); } catch { /* private window */ } };
@@ -826,6 +837,13 @@ export default function ProductionView() {
       </div>
       {error && <p style={{ color: '#b91c1c' }}>Could not load jobs: {error}</p>}
       {!data && !error && <p style={{ color: '#6b7280', fontSize: '17px' }}>{'Loading jobs…'}</p>}
+      {data && capturing && <CaptureView jobs={data.jobs} onClose={() => setCapturing(false)} onSaved={loadJobs} />}
+      {data && !capturing && (
+        <button type="button" onClick={() => setCapturing(true)} style={{ width: '100%', margin: '0 0 12px', padding: '12px', fontSize: '16px', fontWeight: '700', borderRadius: '10px', border: '2px solid #78350f', background: '#fff', color: '#78350f', cursor: 'pointer', minHeight: '48px' }}>
+          Capture parts list
+        </button>
+      )}
+      {!capturing && (<>
       {data && mode === 'shop' && <ShopView jobs={data.jobs} onJobChange={(id, fn) => setData((d) => ({ ...d, jobs: d.jobs.map((j) => (j.id === id ? fn(j) : j)) }))} />}
       {mode === 'office' && (<>
       <p style={{ margin: '0 0 12px', color: '#6b7280', fontSize: '13px' }}>
@@ -952,6 +970,7 @@ export default function ProductionView() {
           )}
         </>
       )}
+      </>)}
       </>)}
     </div>
   );

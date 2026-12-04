@@ -8,6 +8,7 @@ import { DEAL_SYSTEM, candidateOptions, cleanDecision, cleanInvoiceEdit, dealIds
 import { batchGetDealNames, getAllPipelineDeals } from './hubspot.js';
 import { handleVendors, isVendorAction } from './productionVendorsApi.js';
 import { handlePriceBooks, isPriceBookAction } from './productionPriceBooksApi.js';
+import { handleCapture, isCaptureAction } from './productionCapture.js';
 
 // A saved phone capture in the shape of a dev_hardware_orders row, for the job list.
 const captureAsOrder = (c) => ({
@@ -89,6 +90,8 @@ export async function handleProduction(req, res, auth) {
   // Vendors, catalogs, parts and prices (db/production/009): productionVendorsApi.js.
   if (isVendorAction(req.query?.action)) return handleVendors(req, res, auth, { tbl, tableMode });
   if (isPriceBookAction(req.query?.action)) return handlePriceBooks(req, res, auth, { tbl, tableMode });
+  // Parts lists captured with a phone camera (db/production/013): productionCapture.js. The OCR models load only on capture-read.
+  if (isCaptureAction(req.query?.action)) return handleCapture(req, res, auth, { tbl, tableMode });
 
   if (req.method === 'GET' && req.query?.action === 'status') {
     return res.status(200).json({

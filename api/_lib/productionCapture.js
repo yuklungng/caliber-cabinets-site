@@ -1,7 +1,9 @@
 /* global process, Buffer */
 /**
  * Parts lists captured with a phone camera (db/production/013, "Schema Sketch - Parts List Capture from iPhone").
- * Served by api/production-capture.js, its own function so only it carries the OCR models' size and memory.
+ * Mounted inside handleProduction (?resource=production&action=capture-...). It would be its own function, so only it
+ * carries the OCR models, but the preview's Vercel plan allows 12 functions and /api already has 12. The models are
+ * imported only when a photo is read, so other admin-settings calls never load them.
  *
  * The phone uploads the photo straight to the private dev-order-photos bucket with a one-time link; the server
  * reads it with the PaddleOCR models in ./ocr (no AI service, no key). Nothing reaches a job until Mike reviews
@@ -22,6 +24,8 @@ const LINK_SECONDS = 3600;
 const MAX_LINES = 200;
 const MAX_TEXT = 300;
 const MATCH_HOW = new Set(['item_number', 'name', 'manual']);
+const ACTIONS = new Set(['captures', 'capture-start', 'capture-read', 'capture-get', 'capture-save', 'capture-discard']);
+export const isCaptureAction = (action) => ACTIONS.has(action);
 const isId = (v) => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v);
 const must = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
 

@@ -28,7 +28,7 @@
     { "source": "/index.html",      "destination": "/",                             "permanent": true }
   ],
   "functions": {
-    "api/production-capture.js": {
+    "api/admin-settings.js": {
       "maxDuration": 60,
       "includeFiles": "{api/_lib/ocr/models/**,node_modules/onnxruntime-node/bin/napi-v6/linux/x64/**}",
       "excludeFiles": "node_modules/onnxruntime-node/bin/napi-v6/{win32,darwin,linux/arm64}/**"

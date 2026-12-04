@@ -3,7 +3,7 @@ import { uploadTo } from './vendorLib.js';
 import { captureCall } from './captureLib.js';
 
 // Parts list capture (db/production/013). Mike photographs a handwritten parts list on his phone; the photo is
-// shrunk here, uploaded straight to storage, and read on the server (api/production-capture.js, PaddleOCR models,
+// shrunk here, uploaded straight to storage, and read on the server (api/_lib/productionCapture.js, PaddleOCR models,
 // no AI service). He checks every line, picks the job, and saves: only then do the lines reach the job card.
 // A line whose quantity could not be read clearly is marked "Check quantity" and blocks Save until it has one or
 // is removed. A "likely" quantity (one of the migration's repairs) is prefilled and highlighted.

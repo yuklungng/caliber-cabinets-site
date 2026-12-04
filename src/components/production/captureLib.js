@@ -1,6 +1,6 @@
-// Client calls for the phone capture (api/production-capture.js), shared by CaptureView and the job cards.
+// Client calls for the phone capture (admin-settings.js ?resource=production, api/_lib/productionCapture.js), shared by CaptureView and the job cards.
 
-const API = '/api/production-capture?action=';
+const API = '/api/admin-settings?resource=production&action=';
 const authHeaders = () => ({ Authorization: `Bearer ${sessionStorage.getItem('admin_token') ?? ''}` });
 
 export async function captureCall(action, { params, body } = {}) {

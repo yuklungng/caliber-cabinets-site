@@ -3,7 +3,7 @@ import { addDays, jobTouchesYear, mondayOf, todayIso, weekDays } from './weekSch
 import ShopView from './ShopView.jsx';
 import VendorsView from './VendorsView.jsx';
 import CaptureView from './CaptureView.jsx';
-import { openCapturePhoto } from './captureLib.js';
+import { captureCall, openCapturePhoto } from './captureLib.js';
 import { UNUSUAL_QTY, daysBefore, flattenOrders, isReceived, ordersSince, qtyToCheck, searchParts } from './partsIndex.js';
 
 // Job list for the Production module. Data comes from the tidy tables the sheet sync fills
@@ -735,6 +735,11 @@ export default function ProductionView() {
   const [openId, setOpenId] = useState(null);
   const [view, setView] = useState('jobs'); // 'jobs' | 'week' | 'parts' | 'vendors'
   const [capturing, setCapturing] = useState(false); // the phone capture screen (CaptureView.jsx)
+  const [waiting, setWaiting] = useState(0); // photos taken on the phone (/mobile) that wait for review here
+  useEffect(() => {
+    if (capturing) return;
+    captureCall('captures').then((d) => setWaiting(d.captures.filter((c) => c.status === 'review').length)).catch(() => {});
+  }, [capturing]);
   // 'shop' (simple, large print, the default) or 'office' (every tool). Remembered per browser.
   const [mode, setModeState] = useState(() => { try { return localStorage.getItem('production_mode') === 'office' ? 'office' : 'shop'; } catch { return 'shop'; } });
   const setMode = (m) => { setModeState(m); try { localStorage.setItem('production_mode', m); } catch { /* private window */ } };
@@ -840,7 +845,7 @@ export default function ProductionView() {
       {data && capturing && <CaptureView jobs={data.jobs} onClose={() => setCapturing(false)} onSaved={loadJobs} />}
       {data && !capturing && (
         <button type="button" onClick={() => setCapturing(true)} style={{ width: '100%', margin: '0 0 12px', padding: '12px', fontSize: '16px', fontWeight: '700', borderRadius: '10px', border: '2px solid #78350f', background: '#fff', color: '#78350f', cursor: 'pointer', minHeight: '48px' }}>
-          Capture parts list
+          Capture parts list{waiting > 0 && ` · ${waiting} waiting for review`}
         </button>
       )}
       {!capturing && (<>

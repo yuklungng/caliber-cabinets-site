@@ -7,6 +7,8 @@ import { captureCall } from './captureLib.js';
 // no AI service). He checks every line, picks the job, and saves: only then do the lines reach the job card.
 // A line whose quantity could not be read clearly is marked "Check quantity" and blocks Save until it has one or
 // is removed. A "likely" quantity (one of the migration's repairs) is prefilled and highlighted.
+// With background (the phone page, /mobile/capture) a photo is read while Mike takes the next one: he reviews each
+// list when it is ready, on the phone or later in Production on the desktop.
 
 // Longest side 1600 px, JPEG. Also turns an iPhone HEIC into JPEG, which the server can read.
 async function shrink(file, maxSide = 1600) {
@@ -37,7 +39,8 @@ const btn = { padding: '8px 14px', border: '1px solid #e5e7eb', borderRadius: '8
 const input = { padding: '8px', border: '1px solid #d1d5db', borderRadius: '6px', fontSize: '16px', boxSizing: 'border-box', minHeight: '40px' };
 const when = (iso) => (iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 
-export default function CaptureView({ jobs, onClose, onSaved }) {
+// jobs: [{ id, jobRef, name, active? }]. With an active flag (capture-jobs) the order is kept and grouped.
+export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back to jobs', background = false }) {
   const [stage, setStage] = useState('home'); // home | working | review
   const [status, setStatus] = useState('');
   const [err, setErr] = useState('');
@@ -48,9 +51,12 @@ export default function CaptureView({ jobs, onClose, onSaved }) {
   const [jobRef, setJobRef] = useState('');
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState('');
+  const [reading, setReading] = useState(() => new Set()); // captures being read in the background on this page
   const camRef = useRef(null), libRef = useRef(null);
 
-  const jobOptions = useMemo(() => [...jobs].sort((a, b) => String(b.jobRef).localeCompare(String(a.jobRef), undefined, { numeric: true })), [jobs]);
+  const grouped = jobs.some((j) => 'active' in j);
+  const jobOptions = useMemo(() => (grouped ? jobs : [...jobs].sort((a, b) => String(b.jobRef).localeCompare(String(a.jobRef), undefined, { numeric: true }))), [jobs, grouped]);
+  const jobOption = (j) => <option key={j.id} value={j.jobRef}>{j.jobRef}{j.name ? ` – ${j.name}` : ''}</option>;
 
   async function loadOpen() {
     try { setOpen((await captureCall('captures')).captures); } catch (e) { setErr(e.message); }
@@ -81,6 +87,17 @@ export default function CaptureView({ jobs, onClose, onSaved }) {
       const { capture, upload } = await captureCall('capture-start', { body: {} });
       setStatus('Uploading…');
       await uploadTo(upload.url, small, (p) => setStatus(`Uploading… ${Math.round(p * 100)}%`));
+      if (background) {
+        const id = capture.id;
+        setReading((s) => new Set(s).add(id));
+        setStage('home');
+        setDone('Got it. The list is being read: take another photo, or review it below when it is ready.');
+        loadOpen();
+        captureCall('capture-read', { body: { id } })
+          .catch(() => {}) // a failed read is marked on the capture ("could not be read")
+          .finally(() => { setReading((s) => { const n = new Set(s); n.delete(id); return n; }); loadOpen(); });
+        return;
+      }
       showReview(await read(capture.id));
     } catch (ex) { setErr(ex.message); setStage('home'); loadOpen(); }
   }
@@ -121,7 +138,7 @@ export default function CaptureView({ jobs, onClose, onSaved }) {
   const header = (
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '0 0 12px' }}>
       <h3 style={{ margin: 0, color: '#78350f' }}>Capture parts list</h3>
-      <button type="button" onClick={onClose} style={btn}>Back to jobs</button>
+      {onClose && <button type="button" onClick={onClose} style={btn}>{closeLabel}</button>}
     </div>
   );
 
@@ -143,7 +160,12 @@ export default function CaptureView({ jobs, onClose, onSaved }) {
           <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: '#374151', marginBottom: '4px' }}>Job</label>
           <select value={jobRef} onChange={(e) => setJobRef(e.target.value)} style={{ ...input, width: '100%' }}>
             <option value="">Pick the job…</option>
-            {jobOptions.map((j) => <option key={j.id} value={j.jobRef}>{j.jobRef}{j.name ? ` – ${j.name}` : ''}</option>)}
+            {grouped
+              ? (<>
+                <optgroup label="Active jobs">{jobOptions.filter((j) => j.active).map(jobOption)}</optgroup>
+                <optgroup label="Finished jobs">{jobOptions.filter((j) => !j.active).map(jobOption)}</optgroup>
+              </>)
+              : jobOptions.map(jobOption)}
           </select>
           <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '4px' }}>
             First line read as “{cap.firstLine ?? 'nothing'}”.
@@ -213,10 +235,13 @@ export default function CaptureView({ jobs, onClose, onSaved }) {
                 <div style={{ color: '#6b7280', fontSize: '12px' }}>
                   {when(c.createdAt)} · {c.createdBy}
                   {c.status === 'review' && ` · ${c.lineCount} lines`}
+                  {c.status === 'reading' && !reading.has(c.id) && ' · not read yet'}
                   {c.status === 'failed' && <span style={{ color: '#b91c1c' }}> · could not be read</span>}
                 </div>
               </div>
-              <button type="button" onClick={() => resume(c)} style={btn}>{c.status === 'review' ? 'Review' : 'Read again'}</button>
+              {reading.has(c.id)
+                ? <span role="status" style={{ fontSize: '13px', color: '#6b7280', padding: '0 6px' }}>Reading…</span>
+                : <button type="button" onClick={() => resume(c)} style={btn}>{c.status === 'review' ? 'Review' : 'Read again'}</button>}
               <button type="button" onClick={() => discard(c.id)} aria-label="Discard" style={{ ...btn, color: '#b91c1c' }}>✕</button>
             </div>
           ))}

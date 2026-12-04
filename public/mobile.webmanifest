@@ -1,0 +1,16 @@
+{
+  "name": "Caliber Admin Portal",
+  "short_name": "Caliber",
+  "start_url": "/mobile",
+  "scope": "/mobile",
+  "display": "standalone",
+  "background_color": "#faf7f2",
+  "theme_color": "#78350f",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x129",
+      "type": "image/png"
+    }
+  ]
+}

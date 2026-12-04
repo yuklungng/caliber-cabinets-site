@@ -1,7 +1,14 @@
 // Client calls for the phone capture (admin-settings.js ?resource=production, api/_lib/productionCapture.js), shared by CaptureView and the job cards.
 
 const API = '/api/admin-settings?resource=production&action=';
-const authHeaders = () => ({ Authorization: `Bearer ${sessionStorage.getItem('admin_token') ?? ''}` });
+// The desktop portal keeps its sign-in for the tab (sessionStorage); the phone pages (/mobile) keep theirs on the
+// device (localStorage, MOBILE_TOKEN_KEY), so Mike signs in once per phone.
+export const MOBILE_TOKEN_KEY = 'mobile_token';
+export const MOBILE_USER_KEY = 'mobile_user';
+const token = () => {
+  try { return sessionStorage.getItem('admin_token') || localStorage.getItem(MOBILE_TOKEN_KEY) || ''; } catch { return ''; }
+};
+export const authHeaders = () => ({ Authorization: `Bearer ${token()}` });
 
 export async function captureCall(action, { params, body } = {}) {
   const qs = params ? '&' + new URLSearchParams(params).toString() : '';

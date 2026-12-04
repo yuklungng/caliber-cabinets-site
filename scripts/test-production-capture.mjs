@@ -3,7 +3,7 @@
 // Add --read <photo> to also run the OCR models on one photo and print what they read (needs the models in api/_lib/ocr/models).
 import assert from 'node:assert/strict';
 import { acceptRetry, jobNumberOf, likelyQty, matchPart, parseQty } from '../api/_lib/ocr/rules.js';
-import { cleanSaveLines } from '../api/_lib/productionCapture.js';
+import { cleanSaveLines, orderJobsForPicker } from '../api/_lib/productionCapture.js';
 
 let failed = 0;
 const check = (name, fn) => {
@@ -74,6 +74,20 @@ check('save checks', () => {
   assert.throws(() => cleanSaveLines([{ qty: 1, text: 'x'.repeat(301) }]), /too long/);
   assert.throws(() => cleanSaveLines([{ qty: 1, text: 'x', partId: 'nope' }]), /invalid/);
   assert.throws(() => cleanSaveLines(Array.from({ length: 201 }, () => ({ text: 'x' }))), /up to 200/);
+});
+
+check('job picker: active jobs first, newest number first, temporary refs on top', () => {
+  const rows = [
+    { id: '1', job_ref: '#6001', job_name: 'Old', job_number: '6001', section: 'FINISHED JOBS' },
+    { id: '2', job_ref: '#6300', job_name: 'A', job_number: '6300', section: 'JOBS IN THE SHOP' },
+    { id: '3', job_ref: '#6340', job_name: 'B', job_number: '6340', section: null },
+    { id: '4', job_ref: 'T1-ESTRADA', job_name: 'Estrada', job_number: null, section: 'JOBS IN THE SHOP' },
+    { id: '5', job_ref: '#5000', job_name: 'C', job_number: '5000', section: 'Year 2019' },
+  ];
+  const out = orderJobsForPicker(rows);
+  assert.deepEqual(out.map((j) => j.id), ['4', '3', '2', '1', '5']);
+  assert.deepEqual(out[0], { id: '4', jobRef: 'T1-ESTRADA', name: 'Estrada', active: true });
+  assert.equal(out[3].active, false);
 });
 
 const at = process.argv.indexOf('--read');

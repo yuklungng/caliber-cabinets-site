@@ -11,6 +11,7 @@
  * capture's id) and the job card shows them as one more hardware order. The Google Sheets are never written.
  *
  *   GET  captures                                 open captures (reading, review, failed), newest first
+ *   GET  capture-jobs                             a short job list for the job picker (the phone does not load every job)
  *   POST capture-start                            new capture + one-time upload link for its photo
  *   POST capture-read     { id }                  read the photo; lines, catalog matches and a suggested job
  *   GET  capture-get      ?id=                    one capture with a signed photo link
@@ -24,7 +25,7 @@ const LINK_SECONDS = 3600;
 const MAX_LINES = 200;
 const MAX_TEXT = 300;
 const MATCH_HOW = new Set(['item_number', 'name', 'manual']);
-const ACTIONS = new Set(['captures', 'capture-start', 'capture-read', 'capture-get', 'capture-save', 'capture-discard']);
+const ACTIONS = new Set(['captures', 'capture-jobs', 'capture-start', 'capture-read', 'capture-get', 'capture-save', 'capture-discard']);
 export const isCaptureAction = (action) => ACTIONS.has(action);
 const isId = (v) => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v);
 const must = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
@@ -47,6 +48,18 @@ async function catalog(supabase, tbl) {
   const vendorName = new Map(vendors.map((v) => [v.id, v.name]));
   const byId = new Map(parts.map((p) => [p.id, { id: p.id, itemNumber: p.item_number, name: p.name, vendor: vendorName.get(p.vendor_id) ?? null }]));
   return { parts, byId };
+}
+
+// Sheet sections that hold finished work ("FINISHED JOBS", "Year 2019"): their jobs go below the active ones.
+const DONE_SECTION = /finished|complete|\byear\s*\d{4}\b|^\s*\d{4}\s*$/i;
+
+/** Jobs for the picker: active jobs first, then the rest; each group newest job number first. Rows: production_jobs. */
+export function orderJobsForPicker(rows) {
+  const num = (r) => (r.job_number ? Number(r.job_number) : Infinity); // a temporary ref is a new job: on top
+  return rows
+    .map((r) => ({ id: r.id, jobRef: r.job_ref, name: r.job_name, active: !DONE_SECTION.test(r.section ?? ''), n: num(r) }))
+    .sort((a, b) => (b.active - a.active) || (b.n - a.n) || String(a.jobRef).localeCompare(String(b.jobRef)))
+    .map((j) => ({ id: j.id, jobRef: j.jobRef, name: j.name, active: j.active }));
 }
 
 const shapeCapture = (c, extra = {}) => ({
@@ -96,6 +109,17 @@ export async function handleCapture(req, res, auth, { tbl, tableMode }) {
       const rows = must(await supabase.from(t).select('*').is('removed_at', null)
         .in('status', ['reading', 'review', 'failed']).order('created_at', { ascending: false }).limit(30));
       return res.status(200).json({ captures: rows.map((c) => shapeCapture(c, { lines: undefined, lineCount: c.read_lines?.items?.length ?? 0 })) });
+    }
+
+    if (action === 'capture-jobs' && req.method === 'GET') {
+      const rows = [];
+      for (let from = 0; ; from += 1000) {
+        const data = must(await supabase.from(tbl('production_jobs')).select('id, job_ref, job_name, job_number, section')
+          .is('removed_at', null).range(from, from + 999));
+        rows.push(...data);
+        if (data.length < 1000) break;
+      }
+      return res.status(200).json({ jobs: orderJobsForPicker(rows) });
     }
 
     if (action === 'capture-start' && isPost) {

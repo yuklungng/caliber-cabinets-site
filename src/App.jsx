@@ -11,6 +11,8 @@ import { WarrantyPage } from './pages/WarrantyPage.jsx';
 
 // Lazy-load AdminPage — keeps Supabase and admin code out of the public visitor bundle
 const AdminPage = lazy(() => import('./pages/AdminPage.jsx').then((m) => ({ default: m.AdminPage })));
+// The phone version of the portal: a small page of its own, so phones never load the desktop admin panel.
+const MobilePage = lazy(() => import('./pages/MobilePage.jsx').then((m) => ({ default: m.MobilePage })));
 
 function HomeRoute() {
   return (
@@ -34,6 +36,7 @@ export default function App() {
       <Route path="/warranty" element={<WarrantyPage />} />
       <Route path="/our-work" element={<GalleryPage />} />
       <Route path="/admin" element={<Suspense fallback={null}><AdminPage /></Suspense>} />
+      <Route path="/mobile/*" element={<Suspense fallback={null}><MobilePage /></Suspense>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

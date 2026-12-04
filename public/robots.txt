@@ -4,5 +4,6 @@ Allow: /
 # Block admin panel from indexing
 Disallow: /admin
 Disallow: /admin/
+Disallow: /mobile
 
 Sitemap: https://calibercabinetshop.com/sitemap.xml

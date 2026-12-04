@@ -39,7 +39,7 @@ const btn = { padding: '8px 14px', border: '1px solid #e5e7eb', borderRadius: '8
 const input = { padding: '8px', border: '1px solid #d1d5db', borderRadius: '6px', fontSize: '16px', boxSizing: 'border-box', minHeight: '40px' };
 const when = (iso) => (iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 
-// jobs: [{ id, jobRef, name, active? }]. With an active flag (capture-jobs) the order is kept and grouped.
+// jobs: [{ id, jobRef, name, recent? }]. With a recent flag (capture-jobs) the order is kept and grouped.
 export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back to jobs', background = false }) {
   const [stage, setStage] = useState('home'); // home | working | review
   const [status, setStatus] = useState('');
@@ -54,7 +54,7 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
   const [reading, setReading] = useState(() => new Set()); // captures being read in the background on this page
   const camRef = useRef(null), libRef = useRef(null);
 
-  const grouped = jobs.some((j) => 'active' in j);
+  const grouped = jobs.some((j) => 'recent' in j);
   const jobOptions = useMemo(() => (grouped ? jobs : [...jobs].sort((a, b) => String(b.jobRef).localeCompare(String(a.jobRef), undefined, { numeric: true }))), [jobs, grouped]);
   const jobOption = (j) => <option key={j.id} value={j.jobRef}>{j.jobRef}{j.name ? ` – ${j.name}` : ''}</option>;
 
@@ -162,8 +162,8 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
             <option value="">Pick the job…</option>
             {grouped
               ? (<>
-                <optgroup label="Active jobs">{jobOptions.filter((j) => j.active).map(jobOption)}</optgroup>
-                <optgroup label="Finished jobs">{jobOptions.filter((j) => !j.active).map(jobOption)}</optgroup>
+                <optgroup label="Recent jobs">{jobOptions.filter((j) => j.recent).map(jobOption)}</optgroup>
+                <optgroup label="Older jobs">{jobOptions.filter((j) => !j.recent).map(jobOption)}</optgroup>
               </>)
               : jobOptions.map(jobOption)}
           </select>

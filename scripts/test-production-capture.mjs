@@ -76,18 +76,21 @@ check('save checks', () => {
   assert.throws(() => cleanSaveLines(Array.from({ length: 201 }, () => ({ text: 'x' }))), /up to 200/);
 });
 
-check('job picker: active jobs first, newest number first, temporary refs on top', () => {
+check('job picker: recent jobs (this or last year, or newest numbers) first, temporary refs on top', () => {
   const rows = [
-    { id: '1', job_ref: '#6001', job_name: 'Old', job_number: '6001', section: 'FINISHED JOBS' },
-    { id: '2', job_ref: '#6300', job_name: 'A', job_number: '6300', section: 'JOBS IN THE SHOP' },
-    { id: '3', job_ref: '#6340', job_name: 'B', job_number: '6340', section: null },
-    { id: '4', job_ref: 'T1-ESTRADA', job_name: 'Estrada', job_number: null, section: 'JOBS IN THE SHOP' },
-    { id: '5', job_ref: '#5000', job_name: 'C', job_number: '5000', section: 'Year 2019' },
+    { id: '1', job_ref: '#4104', job_name: 'Old', job_number: '4104', section: 'YEAR 2021' },
+    { id: '2', job_ref: '#4794', job_name: 'A', job_number: '4794', section: 'YEAR 2025' },
+    { id: '3', job_ref: '#6368', job_name: 'B', job_number: '6368', section: '# - Someone ( Kitchen )' },
+    { id: '4', job_ref: 'T25-MAXWELL', job_name: 'Maxwell', job_number: null, section: 'YEAR 2025' },
+    { id: '5', job_ref: '#5865', job_name: 'C', job_number: '5865', section: '92 jobs' },
+    { id: '6', job_ref: 'T22-HARDER', job_name: 'Harder', job_number: null, section: '92 jobs' },
+    { id: '7', job_ref: '#6365', job_name: 'D', job_number: '6365', section: null },
+    { id: '8', job_ref: '#8523', job_name: 'Typo', job_number: '8523', section: 'YEAR 2021' },
   ];
-  const out = orderJobsForPicker(rows);
-  assert.deepEqual(out.map((j) => j.id), ['4', '3', '2', '1', '5']);
-  assert.deepEqual(out[0], { id: '4', jobRef: 'T1-ESTRADA', name: 'Estrada', active: true });
-  assert.equal(out[3].active, false);
+  const out = orderJobsForPicker(rows, new Date('2026-12-03T12:00:00'));
+  assert.deepEqual(out.map((j) => j.id), ['4', '3', '7', '2', '6', '8', '5', '1']);
+  assert.deepEqual(out.map((j) => j.recent), [true, true, true, true, false, false, false, false]);
+  assert.deepEqual(out[0], { id: '4', jobRef: 'T25-MAXWELL', name: 'Maxwell', recent: true });
 });
 
 const at = process.argv.indexOf('--read');

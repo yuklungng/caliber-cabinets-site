@@ -50,16 +50,39 @@ async function catalog(supabase, tbl) {
   return { parts, byId };
 }
 
-// Sheet sections that hold finished work ("FINISHED JOBS", "Year 2019"): their jobs go below the active ones.
-const DONE_SECTION = /finished|complete|\byear\s*\d{4}\b|^\s*\d{4}\s*$/i;
+// The production sheet files jobs under year headings ("Year 2019", "YEAR 2025"; 2022's reads "92 jobs"), not by
+// finished or open. A job counts as recent when its year (from the heading or a temporary ref like "T25-SMITH") is
+// this year or last, or when its job number is among the newest. Job numbers run in order, so newest = highest;
+// the newest is the highest number with another within 100 below it, so a stray typo (such as #8523) is skipped.
+const NEWEST_NUMBERS = 150;
+const yearOf = (r) => {
+  const t = String(r.job_ref ?? '').match(/^T(\d{2})-/i);
+  if (t) return 2000 + Number(t[1]);
+  const s = String(r.section ?? '').match(/\b(20\d{2})\b/);
+  return s ? Number(s[1]) : null;
+};
 
-/** Jobs for the picker: active jobs first, then the rest; each group newest job number first. Rows: production_jobs. */
-export function orderJobsForPicker(rows) {
-  const num = (r) => (r.job_number ? Number(r.job_number) : Infinity); // a temporary ref is a new job: on top
+/**
+ * Jobs for the picker: recent jobs first, then older ones; in each group temporary refs (new jobs with no invoice
+ * number yet) first, then newest job number first. Rows: production_jobs. Returns [{ id, jobRef, name, recent }].
+ */
+export function orderJobsForPicker(rows, today = new Date()) {
+  const thisYear = today.getFullYear();
+  const numbers = rows.map((r) => Number(r.job_number)).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => b - a);
+  const top = numbers.find((n, i) => i + 1 < numbers.length && n - numbers[i + 1] <= 100) ?? numbers[0] ?? null;
+  const isNew = (n) => top !== null && n > top - NEWEST_NUMBERS && n <= top;
   return rows
-    .map((r) => ({ id: r.id, jobRef: r.job_ref, name: r.job_name, active: !DONE_SECTION.test(r.section ?? ''), n: num(r) }))
-    .sort((a, b) => (b.active - a.active) || (b.n - a.n) || String(a.jobRef).localeCompare(String(b.jobRef)))
-    .map((j) => ({ id: j.id, jobRef: j.jobRef, name: j.name, active: j.active }));
+    .map((r) => {
+      const n = r.job_number ? Number(r.job_number) : null;
+      const y = yearOf(r);
+      const recent = (y !== null && y >= thisYear - 1) || (n !== null && isNew(n));
+      return { id: r.id, jobRef: r.job_ref, name: r.job_name, recent, n, y };
+    })
+    .sort((a, b) => (b.recent - a.recent)
+      || ((a.n === null) !== (b.n === null) ? (a.n === null ? -1 : 1) : 0)
+      || ((b.n ?? 0) - (a.n ?? 0)) || ((b.y ?? 0) - (a.y ?? 0))
+      || String(a.jobRef).localeCompare(String(b.jobRef)))
+    .map(({ id, jobRef, name, recent }) => ({ id, jobRef, name, recent }));
 }
 
 const shapeCapture = (c, extra = {}) => ({

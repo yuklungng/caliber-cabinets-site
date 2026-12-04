@@ -3,8 +3,7 @@ import './_lib/readonly.js';
 import { createClient } from '@supabase/supabase-js';
 import { batchGetDealStages, createDealNote, getAllPipelineDeals } from './_lib/hubspot.js';
 import { checkAuth } from './_lib/auth.js';
-import { isReadOnlyPreview } from './_lib/readonly.js';
-import { startConnect, completeConnect, getConnectionStatus, disconnect as qbDisconnect, qbFetch, qbQuery, qbGetInvoice, qbGetEstimate, qbGetInvoicesForCustomer, qbGetPaymentsForCustomer } from './_lib/quickbooks.js';
+import { startConnect, completeConnect, getConnectionStatus, disconnect as qbDisconnect, qbQuery, qbGetInvoice, qbGetEstimate, qbGetInvoicesForCustomer, qbGetPaymentsForCustomer } from './_lib/quickbooks.js';
 
 // QuickBooks connection actions (qb-status/qb-connect/qb-disconnect) and the
 // OAuth callback (?qbcallback=1) live in this file rather than their own
@@ -790,50 +789,6 @@ export default async function handler(req, res) {
     if (!auth.isSuperAdmin) return res.status(403).json({ error: 'Super admin required' });
     try {
       return res.status(200).json(await getConnectionStatus());
-    } catch (err) {
-      return res.status(500).json({ error: err.message });
-    }
-  }
-  // TEMPORARY, read-only, preview only: QuickBooks reports and SELECT queries
-  // for a one-off multi-year review. Both return 404 unless READ_ONLY_PREVIEW=1,
-  // so they never run on the live site even if this branch merges. Remove once
-  // the review is recorded.
-  if (req.method === 'GET' && (action === 'qb-report' || action === 'qb-query')) {
-    if (!isReadOnlyPreview()) return res.status(404).json({ error: 'Not found' });
-    if (!auth.isSuperAdmin) return res.status(403).json({ error: 'Super admin required' });
-    const q = req.query ?? {};
-    try {
-      if (action === 'qb-report') {
-        const REPORTS = new Set(['ProfitAndLoss', 'BalanceSheet', 'CashFlow', 'CustomerSales', 'VendorExpenses', 'AgedReceivables', 'AgedPayables']);
-        if (!REPORTS.has(q.report)) return res.status(400).json({ error: 'Unknown report' });
-        const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
-        const params = new URLSearchParams();
-        for (const k of ['start_date', 'end_date']) {
-          if (q[k] == null) continue;
-          if (!isDate(q[k])) return res.status(400).json({ error: `Bad ${k}` });
-          params.set(k, q[k]);
-        }
-        if (q.summarize_column_by != null) {
-          if (!['Total', 'Year', 'Quarter', 'Month', 'Customers', 'Vendors', 'Classes'].includes(q.summarize_column_by)) return res.status(400).json({ error: 'Bad summarize_column_by' });
-          params.set('summarize_column_by', q.summarize_column_by);
-        }
-        if (q.accounting_method != null) {
-          if (!['Accrual', 'Cash'].includes(q.accounting_method)) return res.status(400).json({ error: 'Bad accounting_method' });
-          params.set('accounting_method', q.accounting_method);
-        }
-        params.set('minorversion', '65');
-        const r = await qbFetch(`/reports/${q.report}?${params}`);
-        if (!r.ok) return res.status(r.status).json({ error: `QuickBooks report ${r.status}: ${await r.text()}` });
-        return res.status(200).json(await r.json());
-      }
-      const sql = String(q.q ?? '').trim();
-      const ENTITIES = ['Invoice', 'Bill', 'Purchase', 'Payment', 'Deposit', 'SalesReceipt', 'JournalEntry', 'Customer', 'Vendor', 'Account'];
-      const m = /^select\s.+?\sfrom\s+([a-z]+)\b/is.exec(sql);
-      if (!m || sql.includes(';') || !ENTITIES.includes(m[1])) return res.status(400).json({ error: 'Only SELECT on allowlisted entities' });
-      const r = await qbFetch(`/query?query=${encodeURIComponent(sql)}&minorversion=65`);
-      if (!r.ok) return res.status(r.status).json({ error: `QuickBooks query ${r.status}: ${await r.text()}` });
-      const data = await r.json();
-      return res.status(200).json(data?.QueryResponse ?? {});
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }

@@ -261,7 +261,8 @@ export function buildJobs(ledger, deals = [], today = todayPacific()) {
     for (const j of list) {
       if (j === parent) continue;
       const singleFull = j.invoices.length <= 1 && (j.invoices.length === 0 || Math.abs(j.invoices[0].total - j.estimate.total) <= 1);
-      if (j.estimate.txnDate >= parent.estimate.txnDate && j.estimate.total < parent.estimate.total && singleFull) {
+      // Same-day estimates are the job's other rooms, not change orders.
+      if (j.estimate.txnDate > parent.estimate.txnDate && j.estimate.total < parent.estimate.total && singleFull) {
         j.inferredChangeOrder = true;
         parent.changeOrders.push(j);
         jobsByEstimate.delete(j.estimate.id);
@@ -274,7 +275,10 @@ export function buildJobs(ledger, deals = [], today = todayPacific()) {
     if (!claimed.has(inv.id)) jobs.push(makeJob(`inv:${inv.id}`, null, [inv], new Set()));
   }
 
-  for (const j of [...jobs, ...declined, ...pending, ...stale]) Object.assign(j, jobMetrics(j, today));
+  for (const j of [...jobs, ...declined, ...pending, ...stale]) {
+    for (const co of j.changeOrders) Object.assign(co, jobMetrics(co, today));
+    Object.assign(j, jobMetrics(j, today));
+  }
   jobs.sort((a, b) => String(b.startDate).localeCompare(String(a.startDate)));
   return { jobs, declined, pending, stale };
 }

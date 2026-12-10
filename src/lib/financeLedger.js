@@ -413,6 +413,20 @@ export function reconcile(ledger, deals, live = null) {
     r.portalOpen += (Number(d.invoiced) || 0) - (Number(d.received) || 0);
   }
 
+  // QuickBooks items the portal can't see: open invoices of a deal's customer not linked to any room,
+  // and credit memos applied to invoices (the portal counts those as received, though no cash came in).
+  const linkedInvoices = new Set(deals.flatMap((d) => (d.stages ?? []).map((s) => String(s.qb_invoice_id ?? ''))).filter(Boolean));
+  for (const inv of ledger?.invoices ?? []) {
+    if (inv.voided || inv.balance <= 0.005 || linkedInvoices.has(inv.id)) continue;
+    const r = rows.get(cust.root(inv.customerId));
+    if (r?.deals.length) r.reasons.push(`QuickBooks invoice #${inv.doc ?? inv.id} (${inv.balance.toFixed(2)} open) is not linked to a room in the portal`);
+  }
+  for (const c of ledger?.creditMemos ?? []) {
+    const used = round2((Number(c.total) || 0) - (Number(c.remaining) || 0));
+    const r = rows.get(cust.root(c.customerId));
+    if (used > 0.005 && r?.deals.length && c.txnDate >= PORTAL_START) r.reasons.push(`Credit memo #${c.doc ?? c.id} (${used.toFixed(2)}) was applied to invoices: the portal counts it as received, but it is not a cash payment`);
+  }
+
   if (live) for (const r of rows.values()) if (live[r.customerId] != null) r.qbLive = live[r.customerId];
 
   for (const r of rows.values()) {

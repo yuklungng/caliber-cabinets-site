@@ -136,6 +136,8 @@ function buildScheduleActivityNote(oldRow, newRow) {
  * Throws on failure — callers decide whether that should surface to the user
  * (link/refresh) or just get logged and skipped (page-load auto-sync).
  */
+const STAGE_PAID_TOLERANCE = 1;
+
 async function syncRoomGroupFromQbo(supabase, { hubspot_deal_id, room, qb_invoice_id }, ctx = null) {
   const invoice = await qbGetInvoice(qb_invoice_id);
   if (!invoice) throw new Error('QuickBooks invoice not found — it may have been deleted.');
@@ -212,7 +214,9 @@ async function syncRoomGroupFromQbo(supabase, { hubspot_deal_id, room, qb_invoic
     let running = 0;
     for (const p of payments) {
       running += p.amount;
-      if (running >= cumulativeThreshold - 0.01) return p.date; // epsilon for float rounding
+      // $1 tolerance: stage amounts are rounded splits of the invoice, so a customer who pays exactly
+      // what was billed for a stage can land a few cents under the portal's threshold.
+      if (running >= cumulativeThreshold - STAGE_PAID_TOLERANCE) return p.date;
     }
     return null;
   });

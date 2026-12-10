@@ -7,7 +7,7 @@ import { WinLossInsights } from '../components/WinLossInsights.jsx';
 import { VersionTag } from '../components/VersionTag.jsx';
 import { uploadFiles } from '../lib/uploadFiles.js';
 import { FAQ_CATEGORIES, DEFAULT_FAQ_CATEGORY, sortFaqs } from '../lib/faqCategories.js';
-import { PERIOD_OPTIONS, periodRange, loadPeriodChoice, savePeriodChoice, formatRangeLabel, inRange, periodTotals, openReceivables, buildJobs, backlogTiles, TARGET_JOB_SIZE } from '../lib/financeLedger.js';
+import { PERIOD_OPTIONS, periodRange, loadPeriodChoice, savePeriodChoice, formatRangeLabel, inRange, periodTotals, openReceivables, buildJobs, backlogTiles, TARGET_JOB_SIZE, todayPacific, daysBetween, customerIndex, agingBuckets, AGING_BUCKETS, priceHoldReminders, reconcile } from '../lib/financeLedger.js';
 
 const supabasePublic = (import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY)
   ? createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY)
@@ -6710,7 +6710,8 @@ function StageNoteInput({ value, onSave }) {
 // Delivery / installation / substantial-completion dates for one deal/room section. The contract ties the Production
 // Payment to delivery (due 3 weeks before) and the Final Payment to Substantial Completion, so setting these dates also
 // moves the Est. Dates below; any Est. Date can still be edited by hand afterwards.
-function MilestoneDates({ dealId, room, rows, onSaved, canEdit }) {
+function MilestoneDates({ dealId, room, rows, onSaved, canEdit, compact = false }) {
+  const [history, setHistory] = useState(null);
   const production = rows.find((r) => r.stage === 'production_payment');
   const final = rows.find((r) => r.stage === 'final_payment');
 
@@ -6722,7 +6723,16 @@ function MilestoneDates({ dealId, room, rows, onSaved, canEdit }) {
     if (!r.ok) { alert((await r.json().catch(() => ({}))).error ?? 'Could not save that date — please try again.'); return; }
     const { rows: updated } = await r.json();
     onSaved(dealId, updated);
+    if (history) loadHistory();
   }
+
+  async function loadHistory() {
+    const r = await apiCall(`/api/admin-cashflow?action=audit-log&hubspot_deal_id=${encodeURIComponent(dealId)}`);
+    const d = await r.json().catch(() => ({}));
+    setHistory((d.entries ?? []).filter((e) => (e.room ?? '') === (room || '')));
+  }
+
+  const FIELD_LABELS = { delivery_date: 'Delivery', install_date: 'Installation', completion_date: 'Substantial completion', completion_signed: 'Completion signed', completion_signed_date: 'Completion signed date' };
 
   const cell = (label, tip, value, key, accent, disabled) => (
     <label title={tip} style={{ display: 'grid', gap: '3px', minWidth: '132px', flex: '1 1 132px', maxWidth: '190px' }}>
@@ -6740,11 +6750,30 @@ function MilestoneDates({ dealId, room, rows, onSaved, canEdit }) {
       {cell('Delivery', 'Scheduled delivery date. Production payment is due 3 weeks before this.', production?.delivery_date, 'delivery_date', '#92400e', !production)}
       {cell('Installation', 'Scheduled installation date.', final?.install_date, 'install_date', '#92400e', !final)}
       {cell('Substantial completion', 'Date the client signed the Substantial Completion form. Final payment is due then, and the 1-year warranty starts.', final?.completion_date, 'completion_date', '#15803d', !final)}
-      <span style={{ flex: '1 1 180px', fontSize: '10.5px', color: '#78350f', lineHeight: 1.35 }}>
+      {final && (
+        <div title="Tick when the installer brings back the signed completion paperwork. The job then shows under “Final 5% ready to invoice”." style={{ display: 'grid', gap: '3px', minWidth: '150px' }}>
+          <span style={{ fontSize: '10px', fontWeight: '700', color: '#92400e', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Completion signed</span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <input type="checkbox" disabled={!canEdit} checked={final.completion_signed === true} onChange={(e) => save({ completion_signed: e.target.checked })} />
+            {final.completion_signed
+              ? (canEdit ? <StageDateInput value={final.completion_signed_date} accent="#15803d" onSave={(v) => save({ completion_signed_date: v })} /> : <span style={{ fontSize: '12.5px', color: '#15803d', fontWeight: '600' }}>{shortMilestoneDate(final.completion_signed_date) ?? 'Yes'}</span>)
+              : <span style={{ fontSize: '12px', color: '#9ca3af' }}>Not yet</span>}
+          </span>
+        </div>
+      )}
+      {!compact && <span style={{ flex: '1 1 180px', fontSize: '10.5px', color: '#78350f', lineHeight: 1.35 }}>
         {canEdit
           ? 'Delivery sets Production\u2019s due date to 3 weeks earlier; Installation or Substantial completion sets Final\u2019s.'
-          : 'Set by Mike from the shop schedule. The Production and Final due dates below follow these dates.'}
-      </span>
+          : 'Set by Mike from the shop schedule. The Production and Final due dates below follow these dates.'}{' '}
+        <button onClick={() => (history ? setHistory(null) : loadHistory())} style={{ background: 'none', border: 0, padding: 0, color: '#78350f', textDecoration: 'underline', cursor: 'pointer', fontSize: '10.5px' }}>{history ? 'Hide history' : 'History'}</button>
+      </span>}
+      {history && (
+        <div style={{ flexBasis: '100%', fontSize: '11px', color: '#6b7280' }}>
+          {history.length === 0 ? 'No changes recorded yet (history starts Dec 10, 2026).' : history.map((h) => (
+            <div key={h.id}>{new Date(h.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · {h.actor}: {FIELD_LABELS[h.field] ?? h.field} {h.old_value ?? '—'} → {h.new_value ?? '—'}</div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -7563,6 +7592,303 @@ function BacklogTiles({ model, range, isMobile }) {
   );
 }
 
+// ─── Financial: jobs, dates, A/R and reconciliation (QuickBooks mirror) ──────
+
+function FinSection({ title, badge, children, defaultOpen = true, tone = 'default', right = null }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const border = tone === 'warn' ? '#fde68a' : '#e5e7eb';
+  return (
+    <div style={{ background: '#fff', border: `1px solid ${border}`, borderRadius: '8px', marginBottom: '16px' }}>
+      <div onClick={() => setOpen((v) => !v)} style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 16px', cursor: 'pointer' }}>
+        <span style={{ fontSize: '11px', fontWeight: '800', color: '#78350f', textTransform: 'uppercase', letterSpacing: '0.08em' }}>{title}</span>
+        {badge != null && <span style={{ fontSize: '10px', fontWeight: '800', padding: '2px 8px', borderRadius: '999px', background: '#fffbeb', color: '#92400e', border: '1px solid #fde68a' }}>{badge}</span>}
+        <div style={{ flex: 1, height: '1px', background: '#f3e8d0' }} />
+        {right && <span onClick={(e) => e.stopPropagation()}>{right}</span>}
+        <span style={{ fontSize: '11px', color: '#9ca3af' }}>{open ? '▴ Hide' : '▾ Show'}</span>
+      </div>
+      {open && <div style={{ padding: '0 16px 14px' }}>{children}</div>}
+    </div>
+  );
+}
+
+const finTh = { textAlign: 'left', fontSize: '10px', fontWeight: '700', color: '#9ca3af', textTransform: 'uppercase', letterSpacing: '0.04em', padding: '6px 8px', borderBottom: '1px solid #f3f4f6', whiteSpace: 'nowrap' };
+const finTd = { fontSize: '12.5px', color: '#374151', padding: '7px 8px', borderBottom: '1px solid #f9fafb', verticalAlign: 'top' };
+const finNum = { ...finTd, textAlign: 'right', whiteSpace: 'nowrap' };
+
+function FinTable({ head, children, empty }) {
+  if (!children || (Array.isArray(children) && children.length === 0)) return <p style={{ margin: 0, fontSize: '13px', color: '#9ca3af' }}>{empty}</p>;
+  return (
+    <div style={{ overflowX: 'auto' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead><tr>{head.map((h) => <th key={h} style={/^(Estimate total|Invoiced|Paid|Open|Portal|QuickBooks|Difference|Balance|Amount|Days)/.test(h) ? { ...finTh, textAlign: 'right' } : finTh}>{h}</th>)}</tr></thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div>
+  );
+}
+
+const InferredTag = ({ title = 'Matched by customer and amount, not by a QuickBooks link' }) => (
+  <span title={title} style={{ marginLeft: '4px', fontSize: '9.5px', fontWeight: '800', color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '999px', padding: '0 6px' }}>inferred</span>
+);
+
+function jobDisplayName(job) {
+  return job.deal?.name ?? job.customerName;
+}
+
+// Milestone groups (deal + room) from the portal's payment schedule rows.
+function milestoneGroups(deals) {
+  const out = [];
+  for (const d of deals) {
+    for (const [room, rows] of groupStagesByRoom(d.stages ?? [])) {
+      const dep = rows.find((r) => r.stage === 'initial_deposit');
+      const prod = rows.find((r) => r.stage === 'production_payment');
+      const fin = rows.find((r) => r.stage === 'final_payment');
+      out.push({ deal: d, room, rows, dep, prod, fin });
+    }
+  }
+  return out;
+}
+
+function NeedsDatesPanel({ deals, canEdit, onSaved, onSelectDeal }) {
+  const today = todayPacific();
+  const groups = milestoneGroups(deals).filter((g) => g.fin);
+  const depositPaid = (g) => !!(g.dep && (g.dep.paid_date || g.dep.qb_paid_amount > 0));
+  const inProduction = (g) => !!(g.prod && (g.prod.invoice_date || g.prod.paid_date || g.prod.delivery_date));
+  const noInstall = groups.filter((g) => (depositPaid(g) || inProduction(g)) && !g.fin.install_date && !g.fin.completion_signed);
+  const noFinal = groups.filter((g) => g.fin.install_date && g.fin.install_date < today && !g.fin.completion_date && !g.fin.completion_signed);
+  const rowsFor = (list, reason) => list.map((g) => (
+    <tr key={`${reason}-${g.deal.hubspot_deal_id}-${g.room}`}>
+      <td style={finTd}><button onClick={() => onSelectDeal(g.deal.hubspot_deal_id)} style={{ background: 'none', border: 0, padding: 0, color: '#78350f', fontWeight: '700', cursor: 'pointer', fontSize: '12.5px', textAlign: 'left' }}>{g.deal.name}{g.room ? ` (${g.room})` : ''}</button></td>
+      <td style={finTd}>{reason === 'install' ? (inProduction(g) ? 'In production, no install date' : 'Deposit paid, no install date') : `Installed ${shortMilestoneDate(g.fin.install_date)}, no final date`}</td>
+      <td style={{ ...finTd, minWidth: '420px' }}><MilestoneDates dealId={g.deal.hubspot_deal_id} room={g.room} rows={g.rows} onSaved={onSaved} canEdit={canEdit} compact /></td>
+    </tr>
+  ));
+  const count = noInstall.length + noFinal.length;
+  return (
+    <FinSection title="Needs dates" badge={count || null} tone={count ? 'warn' : 'default'} defaultOpen={count > 0}>
+      <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#6b7280' }}>Jobs with the deposit paid or in production but no install date, and jobs past their install date with no final (completion) date. Dates save as soon as you pick them. As of today.</p>
+      <FinTable head={['Job', 'Missing', 'Dates']} empty="Every active job has its dates.">{[...rowsFor(noInstall, 'install'), ...rowsFor(noFinal, 'final')]}</FinTable>
+    </FinSection>
+  );
+}
+
+function FinalReadyPanel({ deals, onSelectDeal }) {
+  const ready = milestoneGroups(deals).filter((g) => g.fin?.completion_signed && !g.fin.invoice_date && !g.fin.paid_date);
+  return (
+    <FinSection title="Final 5% ready to invoice" badge={ready.length || null} defaultOpen={ready.length > 0}>
+      <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#6b7280' }}>Completion paperwork signed, final payment not invoiced yet. Create the invoice in QuickBooks; the portal never creates invoices.</p>
+      <FinTable head={['Job', 'Completion signed', 'Final amount']} empty="Nothing waiting.">
+        {ready.map((g) => (
+          <tr key={`${g.deal.hubspot_deal_id}-${g.room}`}>
+            <td style={finTd}><button onClick={() => onSelectDeal(g.deal.hubspot_deal_id)} style={{ background: 'none', border: 0, padding: 0, color: '#78350f', fontWeight: '700', cursor: 'pointer', fontSize: '12.5px' }}>{g.deal.name}{g.room ? ` (${g.room})` : ''}</button>{g.fin.qb_estimate_number && <span style={{ color: '#9ca3af' }}> · Est. #{g.fin.qb_estimate_number}</span>}</td>
+            <td style={finTd}>{shortMilestoneDate(g.fin.completion_signed_date) ?? 'Yes'}</td>
+            <td style={finNum}>{formatMoney(g.fin.amount)}</td>
+          </tr>
+        ))}
+      </FinTable>
+    </FinSection>
+  );
+}
+
+function ArAgingPanel({ ledger }) {
+  const [openKey, setOpenKey] = useState(null);
+  if (!ledger?.invoices) return null;
+  const buckets = agingBuckets(ledger);
+  const cust = customerIndex(ledger);
+  const sel = openKey ? buckets[openKey] : null;
+  return (
+    <FinSection title="A/R aging" badge={formatMoney(openReceivables(ledger).total)}>
+      <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#6b7280' }}>Open QuickBooks invoices by days past their due date, as of today. Click a bucket to see its invoices.</p>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: '8px', marginBottom: sel ? '10px' : 0 }}>
+        {AGING_BUCKETS.map((b) => (
+          <button key={b.key} onClick={() => setOpenKey(openKey === b.key ? null : b.key)} style={{ padding: '8px', border: openKey === b.key ? '1px solid #78350f' : '1px solid #e5e7eb', borderRadius: '6px', background: '#fff', cursor: 'pointer', textAlign: 'center' }}>
+            <span style={{ display: 'block', fontSize: '10px', fontWeight: '700', color: '#9ca3af', textTransform: 'uppercase' }}>{b.label}</span>
+            <span style={{ display: 'block', fontSize: '15px', fontWeight: '700', color: b.key === 'current' ? '#111827' : '#b45309' }}>{formatMoney(buckets[b.key].total)}</span>
+            <span style={{ display: 'block', fontSize: '10.5px', color: '#9ca3af' }}>{buckets[b.key].invoices.length} inv.</span>
+          </button>
+        ))}
+      </div>
+      {sel && (
+        <FinTable head={['Customer', 'Invoice', 'Invoice date', 'Due', 'Days late', 'Balance']} empty="No invoices in this bucket.">
+          {sel.invoices.map((i) => (
+            <tr key={i.id}>
+              <td style={finTd}>{cust.name(cust.root(i.customerId)) ?? i.customerName}</td>
+              <td style={finTd}>#{i.doc ?? i.id}</td>
+              <td style={finTd}>{shortMilestoneDate(i.txnDate)}</td>
+              <td style={finTd}>{shortMilestoneDate(i.dueDate) ?? '—'}</td>
+              <td style={finNum}>{i.daysLate}</td>
+              <td style={finNum}>{formatMoney(i.balance)}</td>
+            </tr>
+          ))}
+        </FinTable>
+      )}
+    </FinSection>
+  );
+}
+
+function Waiting45Panel({ model }) {
+  if (!model) return null;
+  const today = todayPacific();
+  const rows = [];
+  for (const j of model.jobs) {
+    if (!j.estimate) continue;
+    j.invoices.forEach((inv, idx) => {
+      const pct = j.estimate.total > 0 ? inv.total / j.estimate.total : 0;
+      const is45 = Math.abs(pct - 0.45) <= 0.03 || (idx === 1 && pct > 0.2 && pct < 0.7);
+      if (is45 && inv.balance > 0.005) rows.push({ job: j, inv, days: Math.max(0, daysBetween(inv.txnDate, today)) });
+    });
+  }
+  rows.sort((a, b) => b.days - a.days);
+  const installOf = (j) => (j.deal?.stages ?? []).map((s) => s.install_date).filter(Boolean).sort()[0] ?? null;
+  return (
+    <FinSection title="Waiting on 45%" badge={rows.length || null}>
+      <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#6b7280' }}>Open production (45%) invoices, oldest first. Days outstanding count from the invoice date. As of today.</p>
+      <FinTable head={['Job', 'Invoice', 'Days outstanding', 'Balance', 'Planned install']} empty="No open 45% invoices.">
+        {rows.map(({ job, inv, days }) => (
+          <tr key={inv.id}>
+            <td style={finTd}>{jobDisplayName(job)} <span style={{ color: '#9ca3af' }}>· Est. #{job.estimateNumber}</span>{inv.inferred && <InferredTag />}</td>
+            <td style={finTd}>#{inv.doc ?? inv.id}</td>
+            <td style={finNum}>{days}</td>
+            <td style={finNum}>{formatMoney(inv.balance)}</td>
+            <td style={finTd}>{installOf(job) ? shortMilestoneDate(installOf(job)) : <span style={{ color: '#9ca3af' }}>not set</span>}</td>
+          </tr>
+        ))}
+      </FinTable>
+    </FinSection>
+  );
+}
+
+function PriceHoldPanel({ model }) {
+  if (!model) return null;
+  const list = priceHoldReminders(model.pending);
+  return (
+    <FinSection title="Price hold ending" badge={list.length || null} defaultOpen={list.length > 0}>
+      <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#6b7280' }}>Sent estimates 20–30 days old (estimate date) and not yet accepted. The contract holds prices for 30 days. Reminder only; nothing is emailed.</p>
+      <FinTable head={['Customer', 'Estimate', 'Estimate total', 'Days old']} empty="No estimates near the end of their price hold.">
+        {list.map((j) => (
+          <tr key={j.key}>
+            <td style={finTd}>{jobDisplayName(j)}</td>
+            <td style={finTd}>#{j.estimateNumber}</td>
+            <td style={finNum}>{formatMoney(j.estimate.total)}</td>
+            <td style={finNum}>{j.ageDays}</td>
+          </tr>
+        ))}
+      </FinTable>
+    </FinSection>
+  );
+}
+
+function JobRow({ job, nested = false }) {
+  const [open, setOpen] = useState(false);
+  const pct = Math.round(job.invoicedPct * 100);
+  return (
+    <>
+      <tr onClick={() => setOpen((v) => !v)} style={{ cursor: 'pointer', background: nested ? '#fafafa' : undefined }}>
+        <td style={finTd}>{nested ? '↳ ' : ''}{job.estimateNumber ? `#${job.estimateNumber}` : <span style={{ color: '#9ca3af' }}>no estimate</span>}{job.inferredChangeOrder && <InferredTag title="Grouped as a change order: a later, smaller estimate for the same customer billed in one invoice" />}</td>
+        <td style={finTd}><strong>{jobDisplayName(job)}</strong>{job.subCustomerName && <span style={{ color: '#9ca3af' }}> · {job.subCustomerName}</span>}{!job.deal && <span title="No Closed Won deal in the portal is linked to this estimate or its invoices" style={{ color: '#9ca3af' }}> · not linked to a deal</span>}</td>
+        <td style={finNum}>{formatMoney(job.total)}{job.changeOrders.length > 0 && <span style={{ display: 'block', fontSize: '10.5px', color: '#9ca3af' }}>incl. {job.changeOrders.length} change order{job.changeOrders.length > 1 ? 's' : ''}</span>}</td>
+        <td style={finNum}>{formatMoney(job.invoiced)} <span style={{ color: '#9ca3af' }}>({pct}%)</span></td>
+        <td style={finNum}>{formatMoney(job.paid)}</td>
+        <td style={{ ...finNum, color: job.open > 0 ? '#b45309' : '#15803d', fontWeight: '700' }}>{formatMoney(job.open)}</td>
+        <td style={finTd}>{job.nextStep ?? (job.complete ? <span style={{ color: '#15803d' }}>Complete</span> : '—')}</td>
+      </tr>
+      {open && (
+        <tr>
+          <td colSpan={7} style={{ ...finTd, background: '#fcfcfc' }}>
+            {job.invoices.length === 0 ? <span style={{ color: '#9ca3af' }}>No invoices yet.</span> : (
+              <div style={{ display: 'grid', gap: '3px' }}>
+                {job.invoices.map((i) => (
+                  <span key={i.id}>Invoice #{i.doc ?? i.id} · {shortMilestoneDate(i.txnDate)} · {formatMoney(i.total)}{job.estimate?.total ? ` (${Math.round((i.total / job.estimate.total) * 100)}%)` : ''} · {i.balance > 0.005 ? `open ${formatMoney(i.balance)}` : 'paid'}{i.payments.length ? ` · paid ${i.payments.map((p) => shortMilestoneDate(p.date)).join(', ')}` : ''}{i.inferred && <InferredTag />}</span>
+                ))}
+              </div>
+            )}
+          </td>
+        </tr>
+      )}
+      {job.changeOrders.map((c) => <JobRow key={c.key} job={c} nested />)}
+    </>
+  );
+}
+
+function JobsPanel({ model, range }) {
+  const [filter, setFilter] = useState('open');
+  if (!model) return null;
+  const active = (j) => [j, ...j.changeOrders].some((x) => inRange(x.startDate, range) || x.invoices.some((i) => inRange(i.txnDate, range) || i.payments.some((p) => inRange(p.date, range))));
+  const list = model.jobs.filter((j) => (filter === 'open' ? !j.complete : filter === 'period' ? active(j) : true));
+  const sel = { padding: '3px 8px', border: '1px solid #e5e7eb', borderRadius: '6px', background: '#fff', fontSize: '12px', color: '#374151' };
+  return (
+    <FinSection title="Jobs (QuickBooks estimates)" badge={list.length} right={(
+      <select value={filter} onChange={(e) => setFilter(e.target.value)} style={sel}>
+        <option value="open">Open jobs</option>
+        <option value="period">Active in period</option>
+        <option value="all">All jobs</option>
+      </select>
+    )}>
+      <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#6b7280' }}>One accepted estimate per job, with the invoices made from it (QuickBooks link) or, marked inferred, matched by customer and a 50/45/5% amount. Click a row for its invoices. “Active in period” = estimate, invoice or payment dated in the period.</p>
+      <FinTable head={['Estimate', 'Job', 'Estimate total', 'Invoiced', 'Paid', 'Open', 'Next billing']} empty="No jobs for this filter.">
+        {list.map((j) => <JobRow key={j.key} job={j} />)}
+      </FinTable>
+      {model.declined.length > 0 && (
+        <details style={{ marginTop: '10px', fontSize: '12.5px' }}>
+          <summary style={{ cursor: 'pointer', color: '#6b7280' }}>Declined ({model.declined.length}) — left out of open and pipeline totals</summary>
+          <ul style={{ margin: '6px 0 0', paddingLeft: '18px', color: '#6b7280' }}>
+            {model.declined.map((j) => <li key={j.key}>#{j.estimateNumber} · {jobDisplayName(j)} · {formatMoney(j.estimate.total)} · {shortMilestoneDate(j.estimate.txnDate)}</li>)}
+          </ul>
+        </details>
+      )}
+    </FinSection>
+  );
+}
+
+function ReconciliationPanel({ ledger, deals }) {
+  const [live, setLive] = useState(null);
+  const [liveState, setLiveState] = useState('');
+  const [onlyDiff, setOnlyDiff] = useState(true);
+  if (!ledger?.invoices) return null;
+  const rows = reconcile(ledger, deals, live);
+  const shown = rows.filter((r) => !onlyDiff || Math.abs(r.diff) > 0.5);
+  async function loadLive() {
+    setLiveState('Checking QuickBooks…');
+    try {
+      const r = await apiCall('/api/admin-cashflow?action=reconcile-live');
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error ?? 'Failed');
+      setLive(Object.fromEntries(d.customers.filter((c) => !c.parentId).map((c) => [c.id, c.balanceWithJobs])));
+      setLiveState(`Live QuickBooks balances as of ${new Date(d.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`);
+    } catch (err) {
+      setLiveState(/401|token|auth/i.test(err.message) ? 'QuickBooks needs a fresh sign-in: click “Refresh all from QuickBooks”, then try again.' : err.message);
+    }
+  }
+  const diffCount = rows.filter((r) => Math.abs(r.diff) > 0.5).length;
+  return (
+    <FinSection title="Portal vs QuickBooks balances" badge={diffCount ? `${diffCount} differ` : 'all match'} tone={diffCount ? 'warn' : 'default'} defaultOpen={false}>
+      <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#6b7280' }}>
+        One row per QuickBooks customer (sub-customers and projects rolled into the parent). Portal open = what the payment schedule shows as invoiced but not yet received. QuickBooks open = open invoices minus unapplied payments and open credit memos{live ? ' (live customer balance)' : ''}. As of today.
+      </p>
+      <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '8px', fontSize: '12px' }}>
+        <button onClick={loadLive} style={{ padding: '4px 10px', border: '1px solid #e5e7eb', borderRadius: '6px', background: '#fff', fontSize: '12px', color: '#374151', cursor: 'pointer', fontWeight: '600' }}>Check live QuickBooks balances</button>
+        <label style={{ display: 'flex', gap: '4px', alignItems: 'center', color: '#6b7280' }}><input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} /> Only differences</label>
+        {liveState && <span style={{ color: '#6b7280' }}>{liveState}</span>}
+      </div>
+      <FinTable head={['Customer', 'Portal deals', 'Portal open', 'QuickBooks open', 'Difference', 'Why']} empty="Nothing to show.">
+        {shown.map((r) => {
+          const bad = Math.abs(r.diff) > 0.5;
+          return (
+            <tr key={r.key} style={{ background: bad ? '#fffbeb' : undefined }}>
+              <td style={finTd}><strong>{r.customerName}</strong>{r.inferred && <InferredTag title="Deal matched to this QuickBooks customer by name only" />}</td>
+              <td style={finTd}>{r.deals.map((d) => d.name).join(', ') || <span style={{ color: '#9ca3af' }}>none</span>}</td>
+              <td style={finNum}>{formatMoney(r.portalOpen)}</td>
+              <td style={finNum}>{formatMoney(r.qbLive ?? r.qbOpen)}</td>
+              <td style={{ ...finNum, fontWeight: '700', color: bad ? '#b45309' : '#15803d' }}>{bad ? formatMoney(r.diff) : '✓'}</td>
+              <td style={{ ...finTd, fontSize: '11.5px', color: '#6b7280' }}>{bad ? r.reasons.join(' · ') : ''}</td>
+            </tr>
+          );
+        })}
+      </FinTable>
+    </FinSection>
+  );
+}
+
 function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
   const isMobile = useIsMobile();
   const [deals, setDeals] = useState([]);
@@ -7653,7 +7979,7 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
         ...d,
         stages: d.stages.map((s) => {
           const u = byId.get(s.id);
-          return u ? { ...s, est_date: u.est_date ?? null, delivery_date: u.delivery_date ?? null, install_date: u.install_date ?? null, completion_date: u.completion_date ?? null } : s;
+          return u ? { ...s, est_date: u.est_date ?? null, delivery_date: u.delivery_date ?? null, install_date: u.install_date ?? null, completion_date: u.completion_date ?? null, completion_signed: u.completion_signed === true, completion_signed_date: u.completion_signed_date ?? null } : s;
         }),
       };
     }));
@@ -7889,6 +8215,14 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
       <FinancialPeriodTiles ledger={ledger} deals={deals} range={range} isMobile={isMobile} />
       <QbReportCheck range={range} ledger={ledger} />
       <BacklogTiles model={jobsModel} range={range} isMobile={isMobile} />
+
+      {canEditMilestones && <NeedsDatesPanel deals={deals} canEdit={canEditMilestones} onSaved={handleMilestonesSaved} onSelectDeal={handleSelectDeal} />}
+      <FinalReadyPanel deals={deals} onSelectDeal={handleSelectDeal} />
+      <ArAgingPanel ledger={ledger} />
+      <Waiting45Panel model={jobsModel} />
+      <PriceHoldPanel model={jobsModel} />
+      <JobsPanel model={jobsModel} range={range} />
+      {canEditMilestones && <ReconciliationPanel ledger={ledger} deals={deals} />}
 
       {deals.length > 0 && (
         <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '12px', marginBottom: '24px' }}>

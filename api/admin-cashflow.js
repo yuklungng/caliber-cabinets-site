@@ -1044,7 +1044,7 @@ export default async function handler(req, res) {
       if (!status.connected) return res.status(200).json({ connected: false });
       const sync = await syncLedger(supabase, { force: req.query?.force === '1', full: req.query?.full === '1' && auth.isSuperAdmin });
       const ledger = await readLedger(supabase);
-      return res.status(200).json({ connected: true, syncedAt: sync?.last_cdc ?? null, syncError: sync?.last_error ?? null, ...ledger });
+      return res.status(200).json({ connected: true, syncedAt: sync?.last_cdc ?? null, syncError: sync?.last_error ?? null, pending: !!sync?.pending, progressStep: sync?.full_sync_progress?.step ?? null, ...ledger });
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }

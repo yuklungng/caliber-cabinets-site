@@ -18,6 +18,14 @@ const CDC_MAX_AGE_MS = 29 * 24 * 60 * 60 * 1000;
 const CDC_INTERVAL_MS = 15 * 60 * 1000;
 const PAGE = 1000;
 
+// Keep only what the Financial tab reads, so the first pull stays small and fast.
+function slimRaw(type, e) {
+  const out = { LinkedTxn: e.LinkedTxn ?? [], PrivateNote: e.PrivateNote ?? null, TotalTax: e.TxnTaxDetail?.TotalTax ?? null };
+  if (type === 'Estimate') out.AcceptedDate = e.AcceptedDate ?? null;
+  if (type === 'Payment') out.Line = (e.Line ?? []).map((l) => ({ Amount: l.Amount, LinkedTxn: l.LinkedTxn ?? [] }));
+  return out;
+}
+
 function txnRow(type, e) {
   const deleted = e.status === 'Deleted';
   let balance = null;
@@ -36,7 +44,7 @@ function txnRow(type, e) {
     balance: deleted ? null : balance,
     status: type === 'Estimate' ? (e.TxnStatus ?? null) : null,
     deleted,
-    raw: deleted ? null : e,
+    raw: deleted ? null : slimRaw(type, e),
     qb_updated_at: e.MetaData?.LastUpdatedTime ?? null,
     synced_at: new Date().toISOString(),
   };
@@ -55,7 +63,7 @@ function customerRow(c) {
     balance: c.Balance != null ? Number(c.Balance) : null,
     balance_with_jobs: c.BalanceWithJobs != null ? Number(c.BalanceWithJobs) : null,
     deleted,
-    raw: deleted ? null : c,
+    raw: null,
     synced_at: new Date().toISOString(),
   };
 }
@@ -76,22 +84,28 @@ async function queryAll(entity, where = '') {
   }
 }
 
-async function fullSync(supabase) {
-  const startedAt = new Date().toISOString();
-  for (const type of TXN_ENTITIES) {
-    const list = await queryAll(type);
-    await upsertChunks(supabase, 'qb_txn', list.map((e) => txnRow(type, e)), 'txn_type,id');
-    // Anything we hold that QuickBooks no longer returns was deleted there.
-    const live = new Set(list.map((e) => String(e.Id)));
-    const { data: held } = await supabase.from('qb_txn').select('id').eq('txn_type', type).eq('deleted', false);
-    const gone = (held ?? []).map((r) => r.id).filter((id) => !live.has(id));
-    for (let i = 0; i < gone.length; i += 200) {
-      await supabase.from('qb_txn').update({ deleted: true, raw: null }).eq('txn_type', type).in('id', gone.slice(i, i + 200));
-    }
+// The first full pull is too big for one serverless request, so it runs in steps: one page of one
+// entity at a time until the time budget is used, saving its place in qb_sync_state.full_sync_progress.
+// The page calls ?action=ledger again until it reports done.
+const FULL_STEPS = [...TXN_ENTITIES, 'Customer'];
+const FULL_PAGE = 500;
+
+async function fullSyncSteps(supabase, progress, deadline) {
+  let { step = 0, start = 1, startedAt = new Date().toISOString() } = progress ?? {};
+  while (step < FULL_STEPS.length && Date.now() < deadline) {
+    const type = FULL_STEPS[step];
+    const where = type === 'Customer' ? ' WHERE Active IN (true, false)' : '';
+    const page = await qbQuery(`SELECT * FROM ${type}${where} STARTPOSITION ${start} MAXRESULTS ${FULL_PAGE}`, type);
+    if (type === 'Customer') await upsertChunks(supabase, 'qb_customer', page.map(customerRow), 'id');
+    else await upsertChunks(supabase, 'qb_txn', page.map((e) => txnRow(type, e)), 'txn_type,id');
+    if (page.length === FULL_PAGE) { start += FULL_PAGE; continue; }
+    // Entity finished: anything not touched in this pull no longer exists in QuickBooks.
+    if (type === 'Customer') await supabase.from('qb_customer').update({ deleted: true }).lt('synced_at', startedAt);
+    else await supabase.from('qb_txn').update({ deleted: true, raw: null }).eq('txn_type', type).lt('synced_at', startedAt);
+    step += 1;
+    start = 1;
   }
-  const customers = await queryAll('Customer', ' WHERE Active IN (true, false)');
-  await upsertChunks(supabase, 'qb_customer', customers.map(customerRow), 'id');
-  return startedAt;
+  return { step, start, startedAt, done: step >= FULL_STEPS.length };
 }
 
 async function cdcSync(supabase, since) {
@@ -113,23 +127,35 @@ async function cdcSync(supabase, since) {
   return startedAt;
 }
 
-/** Bring the mirror up to date if it is due (or `force`). Returns the sync state; never throws for QuickBooks errors. */
-export async function syncLedger(supabase, { force = false, full = false } = {}) {
+/**
+ * Bring the mirror up to date if it is due (or `force`). Returns the sync state plus `pending: true`
+ * while a first/full pull is still in progress. Never throws for QuickBooks errors.
+ */
+export async function syncLedger(supabase, { force = false, full = false, budgetMs = 7000 } = {}) {
+  const deadline = Date.now() + budgetMs;
   const { data: state } = await supabase.from('qb_sync_state').select('*').eq('id', 1).maybeSingle();
   const now = Date.now();
   const lastCdc = state?.last_cdc ? new Date(state.last_cdc).getTime() : 0;
-  const needFull = full || !state?.last_full_sync || now - lastCdc > CDC_MAX_AGE_MS;
-  if (!needFull && !force && now - lastCdc < CDC_INTERVAL_MS) return { ...state, ran: false };
+  const inFull = !!state?.full_sync_progress;
+  const needFull = inFull || full || !state?.last_full_sync || now - lastCdc > CDC_MAX_AGE_MS;
+  if (!needFull && !force && now - lastCdc < CDC_INTERVAL_MS) return { ...state, ran: false, pending: false };
   try {
-    const stamp = needFull ? await fullSync(supabase) : await cdcSync(supabase, state.last_cdc);
+    if (needFull) {
+      const progress = await fullSyncSteps(supabase, full && !inFull ? null : state?.full_sync_progress, deadline);
+      const patch = { id: 1, last_error: null, updated_at: new Date().toISOString() };
+      if (progress.done) Object.assign(patch, { full_sync_progress: null, last_full_sync: progress.startedAt, last_cdc: progress.startedAt });
+      else patch.full_sync_progress = progress;
+      await supabase.from('qb_sync_state').upsert(patch, { onConflict: 'id' });
+      return { ...state, ...patch, ran: true, pending: !progress.done };
+    }
+    const stamp = await cdcSync(supabase, state.last_cdc);
     const patch = { id: 1, last_cdc: stamp, last_error: null, updated_at: new Date().toISOString() };
-    if (needFull) patch.last_full_sync = stamp;
     await supabase.from('qb_sync_state').upsert(patch, { onConflict: 'id' });
-    return { ...state, ...patch, ran: true };
+    return { ...state, ...patch, ran: true, pending: false };
   } catch (err) {
     const message = String(err?.message ?? err).slice(0, 500);
     await supabase.from('qb_sync_state').upsert({ id: 1, last_error: message, updated_at: new Date().toISOString() }, { onConflict: 'id' });
-    return { ...state, last_error: message, ran: false };
+    return { ...state, last_error: message, ran: false, pending: inFull };
   }
 }
 
@@ -154,7 +180,7 @@ export async function readLedger(supabase) {
     const base = { id: r.id, doc: r.doc_number, customerId: r.customer_id, customerName: r.customer_name, txnDate: r.txn_date, total: num(r.total) };
     if (r.txn_type === 'Invoice') {
       const voided = num(r.total) === 0 && /void/i.test(e.PrivateNote ?? '');
-      out.invoices.push({ ...base, dueDate: r.due_date, balance: num(r.balance), tax: num(e.TxnTaxDetail?.TotalTax), voided, estimateIds: linkedIds(e, 'Estimate') });
+      out.invoices.push({ ...base, dueDate: r.due_date, balance: num(r.balance), tax: num(e.TotalTax ?? e.TxnTaxDetail?.TotalTax), voided, estimateIds: linkedIds(e, 'Estimate') });
     } else if (r.txn_type === 'Payment') {
       const applied = [];
       for (const line of e.Line ?? []) {
@@ -168,7 +194,7 @@ export async function readLedger(supabase) {
     } else if (r.txn_type === 'CreditMemo') {
       out.creditMemos.push({ ...base, remaining: num(r.balance) });
     } else if (r.txn_type === 'SalesReceipt') {
-      out.salesReceipts.push({ ...base, tax: num(e.TxnTaxDetail?.TotalTax) });
+      out.salesReceipts.push({ ...base, tax: num(e.TotalTax ?? e.TxnTaxDetail?.TotalTax) });
     } else if (r.txn_type === 'RefundReceipt') {
       out.refunds.push(base);
     }

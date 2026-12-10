@@ -7653,8 +7653,12 @@ function NeedsDatesPanel({ deals, canEdit, onSaved, onSelectDeal }) {
   const today = todayPacific();
   const groups = milestoneGroups(deals).filter((g) => g.fin);
   const depositPaid = (g) => !!(g.dep && (g.dep.paid_date || g.dep.qb_paid_amount > 0));
-  const inProduction = (g) => !!(g.prod && (g.prod.invoice_date || g.prod.paid_date || g.prod.delivery_date));
-  const noInstall = groups.filter((g) => (depositPaid(g) || inProduction(g)) && !g.fin.install_date && !g.fin.completion_signed);
+  // A room billed on one invoice carries that invoice's date on every stage, so an invoice date alone
+  // doesn't mean production started: only a production invoice of its own, a delivery date, or payment past the deposit.
+  const inProduction = (g) => !!(g.prod && (g.prod.delivery_date || g.prod.paid_date || g.prod.qb_paid_amount > 0
+    || (g.prod.invoice_date && (!g.prod.qb_invoice_id || g.prod.qb_invoice_id !== g.dep?.qb_invoice_id))));
+  const finished = (g) => !!(g.fin.paid_date || g.fin.completion_date);
+  const noInstall = groups.filter((g) => !finished(g) && (depositPaid(g) || inProduction(g)) && !g.fin.install_date && !g.fin.completion_signed);
   const noFinal = groups.filter((g) => g.fin.install_date && g.fin.install_date < today && !g.fin.completion_date && !g.fin.completion_signed);
   const rowsFor = (list, reason) => list.map((g) => (
     <tr key={`${reason}-${g.deal.hubspot_deal_id}-${g.room}`}>
@@ -7908,14 +7912,22 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
 
   // QuickBooks mirror for period totals, jobs, reconciliation and aging. Loads alongside the deals;
   // a failure here never blocks the page (the tiles fall back to the portal's own stage dates).
+  // The first pull from QuickBooks runs in steps (one request can't hold it all), so keep asking until it is done.
+  const [ledgerPending, setLedgerPending] = useState(null);
   async function loadLedger(force = false) {
     try {
-      const r = await apiCall(`/api/admin-cashflow?action=ledger${force === true ? '&force=1' : ''}`);
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.error ?? 'Failed to load QuickBooks data');
-      setLedger(d.connected ? d : null);
-      setLedgerError(d.syncError ?? '');
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        const r = await apiCall(`/api/admin-cashflow?action=ledger${force === true && attempt === 0 ? '&force=1' : ''}`);
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error ?? 'Failed to load QuickBooks data');
+        setLedgerError(d.syncError ?? '');
+        if (d.connected && d.pending && !d.syncError) { setLedgerPending(d.progressStep ?? 0); continue; }
+        setLedgerPending(null);
+        setLedger(d.connected ? d : null);
+        return;
+      }
     } catch (err) {
+      setLedgerPending(null);
       setLedgerError(err.message);
     }
   }
@@ -8207,6 +8219,9 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
       )}
 
       <PeriodBar choice={periodChoice} onChange={changePeriod} range={range} />
+      {ledgerPending != null && (
+        <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#6b7280' }}>Copying QuickBooks history for the totals below (first time only, step {ledgerPending + 1} of 7)…</p>
+      )}
       {ledgerError && (
         <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#b45309' }}>
           QuickBooks totals may be out of date: {ledgerError.slice(0, 160)}{/401|token|auth/i.test(ledgerError) ? ' (QuickBooks needs a fresh sign-in: click “Refresh all from QuickBooks”.)' : ''}

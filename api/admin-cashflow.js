@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { batchGetDealStages, createDealNote, getAllPipelineDeals } from './_lib/hubspot.js';
 import { checkAuth } from './_lib/auth.js';
 import { startConnect, completeConnect, getConnectionStatus, disconnect as qbDisconnect, qbQuery, qbGetInvoice, qbGetEstimate, qbGetInvoicesForCustomer, qbGetPaymentsForCustomer } from './_lib/quickbooks.js';
+import { syncLedger, readLedger, reportCheck, liveCustomerBalances } from './_lib/qbo-ledger.js';
 
 // QuickBooks connection actions (qb-status/qb-connect/qb-disconnect) and the
 // OAuth callback (?qbcallback=1) live in this file rather than their own
@@ -731,6 +732,8 @@ async function getDealsWithSchedule(supabase, { syncQbo = false, force = false, 
       delivery_date: row.delivery_date ?? null,
       install_date: row.install_date ?? null,
       completion_date: row.completion_date ?? null,
+      completion_signed: row.completion_signed === true,
+      completion_signed_date: row.completion_signed_date ?? null,
     }));
     const invoiced = stages.filter((s) => s.invoice_date).reduce((sum, s) => sum + s.amount, 0);
     // Credit qb_paid_amount (the real, waterfall-allocated received portion)
@@ -1033,6 +1036,51 @@ export default async function handler(req, res) {
     }
   }
 
+  // ── GET ?action=ledger — the QuickBooks mirror (see api/_lib/qbo-ledger.js) for period totals, jobs,
+  //    reconciliation and A/R aging. Refreshes it first if due (every 15 min; force=1 now; full=1 rebuilds). ──
+  if (req.method === 'GET' && action === 'ledger') {
+    try {
+      const status = await getConnectionStatus();
+      if (!status.connected) return res.status(200).json({ connected: false });
+      const sync = await syncLedger(supabase, { force: req.query?.force === '1', full: req.query?.full === '1' && auth.isSuperAdmin });
+      const ledger = await readLedger(supabase);
+      return res.status(200).json({ connected: true, syncedAt: sync?.last_cdc ?? null, syncError: sync?.last_error ?? null, ...ledger });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  // ── GET ?action=qb-report-check&from=&to= — QuickBooks' own report totals for the period, to compare. ──
+  if (req.method === 'GET' && action === 'qb-report-check') {
+    const { from, to } = req.query ?? {};
+    if (!isValidDateString(from) || !isValidDateString(to)) return res.status(400).json({ error: 'from and to must be YYYY-MM-DD' });
+    try {
+      return res.status(200).json(await reportCheck(from, to));
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  // ── GET ?action=reconcile-live — live customer balances from QuickBooks for the reconciliation view.
+  //    Admin and bookkeeper only. ──
+  if (req.method === 'GET' && action === 'reconcile-live') {
+    if (!(auth.isSuperAdmin || auth.user?.role === 'bookkeeper')) return res.status(403).json({ error: 'Admin or bookkeeper only' });
+    try {
+      return res.status(200).json({ customers: await liveCustomerBalances(), at: new Date().toISOString() });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  // ── GET ?action=audit-log&hubspot_deal_id= — who changed the milestone fields, newest first. ──
+  if (req.method === 'GET' && action === 'audit-log') {
+    const dealId = req.query?.hubspot_deal_id;
+    if (!dealId) return res.status(400).json({ error: 'Missing hubspot_deal_id' });
+    const { data, error } = await supabase.from('financial_audit_log').select('*').eq('hubspot_deal_id', dealId).order('at', { ascending: false }).limit(50);
+    if (error) return res.status(500).json({ error: error.message });
+    return res.status(200).json({ entries: data ?? [] });
+  }
+
   // ── GET ?action=export-csv — one row per stage, across all Closed Won deals ──
   if (req.method === 'GET' && action === 'export-csv') {
     try {
@@ -1112,6 +1160,19 @@ export default async function handler(req, res) {
       }
       changes[field] = value || null;
     }
+    // Signed completion paperwork (the installer brings it back): triggers the Final 5% invoice for the bookkeeper.
+    if (req.body?.completion_signed !== undefined) {
+      changes.completion_signed = req.body.completion_signed === true;
+      const signedDate = req.body?.completion_signed_date;
+      if (signedDate && !isValidDateString(signedDate)) return res.status(400).json({ error: 'completion signed date must be a valid date (YYYY-MM-DD)' });
+      changes.completion_signed_date = changes.completion_signed
+        ? (signedDate || new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }))
+        : null;
+    } else if (req.body?.completion_signed_date !== undefined) {
+      const signedDate = req.body.completion_signed_date;
+      if (signedDate && !isValidDateString(signedDate)) return res.status(400).json({ error: 'completion signed date must be a valid date (YYYY-MM-DD)' });
+      changes.completion_signed_date = signedDate || null;
+    }
     if (Object.keys(changes).length === 0) return res.status(400).json({ error: 'Nothing to update' });
     try {
       const { data: rows, error } = await scopeToRoomGroup(
@@ -1124,7 +1185,7 @@ export default async function handler(req, res) {
       if ('delivery_date' in changes && !production) {
         return res.status(400).json({ error: 'This section has no Production Payment row to hold the delivery date.' });
       }
-      if (('install_date' in changes || 'completion_date' in changes) && !final) {
+      if (('install_date' in changes || 'completion_date' in changes || 'completion_signed' in changes || 'completion_signed_date' in changes) && !final) {
         return res.status(400).json({ error: 'This section has no Final Payment row to hold the installation dates.' });
       }
 
@@ -1135,8 +1196,10 @@ export default async function handler(req, res) {
         if (changes.delivery_date) patch.est_date = shiftDate(changes.delivery_date, -21);
         saves.push(supabase.from('payment_schedule').update(patch).eq('id', production.id).select().single());
       }
-      if ('install_date' in changes || 'completion_date' in changes) {
+      if ('install_date' in changes || 'completion_date' in changes || 'completion_signed' in changes || 'completion_signed_date' in changes) {
         const patch = { updated_at: now };
+        if ('completion_signed' in changes) patch.completion_signed = changes.completion_signed;
+        if ('completion_signed_date' in changes) patch.completion_signed_date = changes.completion_signed_date;
         if ('install_date' in changes) patch.install_date = changes.install_date;
         if ('completion_date' in changes) patch.completion_date = changes.completion_date;
         // Final is due at Substantial Completion; until that is signed, the install date is the best estimate.
@@ -1148,7 +1211,18 @@ export default async function handler(req, res) {
       const results = await Promise.all(saves);
       const failed = results.find((r) => r.error);
       if (failed) throw failed.error;
-      return res.status(200).json({ rows: results.map((r) => r.data) });
+
+      // Who changed what: one audit row per field that actually changed.
+      const actor = auth.user?.name ?? auth.user?.email ?? 'Admin';
+      const before = { delivery_date: production?.delivery_date, install_date: final?.install_date, completion_date: final?.completion_date, completion_signed: final?.completion_signed === true, completion_signed_date: final?.completion_signed_date };
+      const audit = Object.entries(changes)
+        .filter(([field, value]) => String(before[field] ?? '') !== String(value ?? ''))
+        .map(([field, value]) => ({ actor, actor_id: auth.user?.id != null ? String(auth.user.id) : null, hubspot_deal_id, room: room || null, field, old_value: before[field] == null ? null : String(before[field]), new_value: value == null ? null : String(value) }));
+      if (audit.length > 0) {
+        const { error: auditErr } = await supabase.from('financial_audit_log').insert(audit);
+        if (auditErr) console.error('[admin-cashflow] audit log insert failed (non-fatal):', auditErr.message);
+      }
+      return res.status(200).json({ rows: results.map((r) => r.data), audit });
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }

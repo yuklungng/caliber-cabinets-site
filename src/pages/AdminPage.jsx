@@ -7,6 +7,7 @@ import { WinLossInsights } from '../components/WinLossInsights.jsx';
 import { VersionTag } from '../components/VersionTag.jsx';
 import { uploadFiles } from '../lib/uploadFiles.js';
 import { FAQ_CATEGORIES, DEFAULT_FAQ_CATEGORY, sortFaqs } from '../lib/faqCategories.js';
+import { PERIOD_OPTIONS, periodRange, loadPeriodChoice, savePeriodChoice, formatRangeLabel, inRange, periodTotals, openReceivables, buildJobs, backlogTiles, TARGET_JOB_SIZE } from '../lib/financeLedger.js';
 
 const supabasePublic = (import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY)
   ? createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY)
@@ -7439,6 +7440,129 @@ function ActionItemsList({ deals, onSelectDeal }) {
   );
 }
 
+// ─── Financial: period filter, QuickBooks period totals, backlog tiles ───────
+// Totals come from the QuickBooks mirror (api/_lib/qbo-ledger.js) by each
+// transaction's own QuickBooks date, so they line up with QuickBooks reports.
+
+function PeriodBar({ choice, onChange, range }) {
+  const sel = { padding: '6px 10px', border: '1px solid #e5e7eb', borderRadius: '6px', background: '#fff', fontSize: '13px', color: '#374151', fontWeight: '600' };
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '14px' }}>
+      <label style={{ fontSize: '12px', fontWeight: '700', color: '#6b7280', textTransform: 'uppercase', letterSpacing: '0.05em' }} htmlFor="fin-period">Period</label>
+      <select id="fin-period" value={choice.key} onChange={(e) => onChange({ ...choice, key: e.target.value })} style={sel}>
+        {PERIOD_OPTIONS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+      </select>
+      {choice.key === 'custom' && (
+        <>
+          <input type="date" value={choice.custom?.from ?? range.from} onChange={(e) => onChange({ ...choice, custom: { ...choice.custom, from: e.target.value } })} style={sel} aria-label="From" />
+          <span style={{ fontSize: '12px', color: '#9ca3af' }}>to</span>
+          <input type="date" value={choice.custom?.to ?? range.to} onChange={(e) => onChange({ ...choice, custom: { ...choice.custom, to: e.target.value } })} style={sel} aria-label="To" />
+        </>
+      )}
+      <span style={{ fontSize: '13px', color: '#374151', fontWeight: '600' }}>Showing: {formatRangeLabel(range)}</span>
+    </div>
+  );
+}
+
+function FinTile({ label, value, sub, color = '#111827', tip }) {
+  return (
+    <KpiCard
+      title={label}
+      value={<span style={{ color }}>{value}{sub && <span style={{ display: 'block', fontSize: '11px', fontWeight: '600', color: '#9ca3af', marginTop: '2px' }}>{sub}</span>}</span>}
+      tooltip={tip ? <p style={{ margin: 0, fontSize: '12px', color: '#f3f4f6', lineHeight: 1.5 }}>{tip}</p> : null}
+    />
+  );
+}
+
+function FinancialPeriodTiles({ ledger, deals, range, isMobile }) {
+  const wonInPeriod = deals.filter((d) => inRange(String(d.closed_at ?? ''), range));
+  const won = wonInPeriod.reduce((s, d) => s + (Number(d.contract_amount) || 0), 0);
+  const hasLedger = !!ledger?.invoices;
+  const t = hasLedger ? periodTotals(ledger, range) : null;
+  const ar = hasLedger ? openReceivables(ledger) : null;
+  // Without QuickBooks, fall back to the portal's own stage dates.
+  const stages = deals.flatMap((d) => d.stages ?? []);
+  const fbInvoiced = stages.filter((s) => inRange(s.invoice_date, range)).reduce((s, x) => s + x.amount, 0);
+  const fbReceived = stages.filter((s) => inRange(s.paid_date, range)).reduce((s, x) => s + (x.qb_paid_amount ?? x.amount), 0);
+  const tiles = [
+    { label: 'Deals won', value: formatMoney(won), sub: `${wonInPeriod.length} deal${wonInPeriod.length === 1 ? '' : 's'}`, tip: 'Contract value (HubSpot Quote Amount) of deals that moved to Closed Won in this period, by the HubSpot close date.' },
+    hasLedger
+      ? { label: 'Invoiced', value: formatMoney(t.invoiced), color: '#b45309', sub: `${t.invoiceCount} invoice${t.invoiceCount === 1 ? '' : 's'}${t.invoicedTax ? ` · ${formatMoney(t.invoiced - t.invoicedTax)} before tax` : ''}`, tip: `QuickBooks invoices dated in this period (invoice date), totals including any sales tax. Voided invoices excluded.${t.creditMemos ? ` Credit memos in the period: ${formatMoney(t.creditMemos)} (not subtracted).` : ''}${t.salesReceipts ? ` Sales receipts: ${formatMoney(t.salesReceipts)} (not included).` : ''}` }
+      : { label: 'Invoiced', value: formatMoney(fbInvoiced), color: '#b45309', tip: 'QuickBooks is not connected: payment stages whose invoice date is in this period.' },
+    hasLedger
+      ? { label: 'Collected', value: formatMoney(t.collected), color: '#15803d', sub: `${t.paymentCount} payment${t.paymentCount === 1 ? '' : 's'}`, tip: `QuickBooks customer payments dated in this period (payment date), including any amount not yet applied to an invoice.${t.refunds ? ` Refunds in the period: ${formatMoney(t.refunds)} (not subtracted).` : ''}` }
+      : { label: 'Collected', value: formatMoney(fbReceived), color: '#15803d', tip: 'QuickBooks is not connected: payment stages whose paid date is in this period.' },
+    hasLedger
+      ? { label: 'Estimates', value: formatMoney(t.estimated), sub: `${t.estimateCount} estimate${t.estimateCount === 1 ? '' : 's'}`, tip: 'QuickBooks estimates dated in this period (estimate date), any status.' }
+      : null,
+    hasLedger
+      ? { label: 'Open A/R today', value: formatMoney(ar.total), color: ar.total > 0 ? '#b45309' : '#6b7280', sub: `${ar.invoices.length} open invoice${ar.invoices.length === 1 ? '' : 's'}`, tip: 'Unpaid balance of every QuickBooks invoice as of today. Does not follow the period.' }
+      : null,
+  ].filter(Boolean);
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : `repeat(${tiles.length}, 1fr)`, gap: '12px', marginBottom: '12px' }}>
+      {tiles.map((k) => <FinTile key={k.label} {...k} />)}
+    </div>
+  );
+}
+
+function QbReportCheck({ range, ledger }) {
+  const [state, setState] = useState({ loading: false, data: null, error: '' });
+  useEffect(() => { setState({ loading: false, data: null, error: '' }); }, [range.from, range.to]);
+  async function run() {
+    setState({ loading: true, data: null, error: '' });
+    try {
+      const r = await apiCall(`/api/admin-cashflow?action=qb-report-check&from=${range.from}&to=${range.to}`);
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error ?? 'Failed');
+      setState({ loading: false, data: d, error: '' });
+    } catch (err) {
+      setState({ loading: false, data: null, error: /401|token|auth/i.test(err.message) ? 'QuickBooks needs a fresh sign-in. Click “Refresh all from QuickBooks”, then try again.' : err.message });
+    }
+  }
+  const t = ledger?.invoices ? periodTotals(ledger, range) : null;
+  const line = (label, ours, theirs) => {
+    const diff = theirs == null ? null : Math.round((ours - theirs) * 100) / 100;
+    return (
+      <li>{label}: portal {formatMoney(ours)} · QuickBooks {theirs == null ? 'n/a' : formatMoney(theirs)}
+        {diff != null && <strong style={{ color: Math.abs(diff) < 1 ? '#15803d' : '#b45309' }}> {Math.abs(diff) < 1 ? '✓ match' : `differs by ${formatMoney(diff)}`}</strong>}
+      </li>
+    );
+  };
+  if (!t) return null;
+  return (
+    <div style={{ marginBottom: '16px', fontSize: '12px', color: '#6b7280' }}>
+      <button onClick={run} disabled={state.loading} style={{ padding: '4px 10px', border: '1px solid #e5e7eb', borderRadius: '6px', background: '#fff', fontSize: '12px', color: '#374151', cursor: 'pointer', fontWeight: '600' }}>
+        {state.loading ? 'Checking…' : 'Compare with QuickBooks reports'}
+      </button>
+      {state.error && <span style={{ marginLeft: '8px', color: '#b91c1c' }}>{state.error}</span>}
+      {state.data && (
+        <ul style={{ margin: '8px 0 0', paddingLeft: '18px', lineHeight: 1.6 }}>
+          {line('Invoiced before tax − credit memos vs. Sales by Customer Summary (accrual)', t.invoiced - t.invoicedTax - t.creditMemos + t.salesReceipts, state.data.salesByCustomer)}
+          {line('Collected vs. Profit & Loss income, cash basis', t.collected, state.data.cashBasisIncome)}
+          <li style={{ listStyle: 'none', marginLeft: '-18px', color: '#9ca3af' }}>Cash-basis income can also include deposits not recorded as customer payments, so a small gap there is expected.</li>
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function BacklogTiles({ model, range, isMobile }) {
+  if (!model) return null;
+  const b = backlogTiles(model.jobs, range);
+  const tiles = [
+    { label: 'Open jobs', value: String(b.openJobs), sub: `${formatMoney(b.openValue)} still to collect`, tip: 'Accepted QuickBooks estimates (plus older invoice-only jobs) not yet fully invoiced and paid. As of today.' },
+    { label: 'Average job size', value: b.avgJobSize == null ? '—' : formatMoney(b.avgJobSize), sub: `${b.startedCount} job${b.startedCount === 1 ? '' : 's'} in period`, tip: `Average estimate total (with change orders) for jobs whose estimate date is in this period. Target about ${formatMoney(TARGET_JOB_SIZE)}.` },
+    { label: `Open jobs over ${formatMoney(TARGET_JOB_SIZE)}`, value: String(b.openOverTarget), tip: 'Open jobs whose estimate total (with change orders) is above the target job size. As of today.' },
+    { label: 'Invoiced, unpaid', value: String(b.invoicedUnpaid), color: b.invoicedUnpaid ? '#b45309' : '#111827', tip: 'Open jobs with at least one QuickBooks invoice that has received no payment at all. As of today.' },
+  ];
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(4, 1fr)', gap: '12px', marginBottom: '24px' }}>
+      {tiles.map((k) => <FinTile key={k.label} {...k} />)}
+    </div>
+  );
+}
+
 function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
   const isMobile = useIsMobile();
   const [deals, setDeals] = useState([]);
@@ -7450,6 +7574,25 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
   const [exporting, setExporting] = useState(false);
   const [syncErrors, setSyncErrors] = useState([]);
   const [syncPending, setSyncPending] = useState(0);
+  const [ledger, setLedger] = useState(null);
+  const [ledgerError, setLedgerError] = useState('');
+  const [periodChoice, setPeriodChoice] = useState(() => loadPeriodChoice());
+  const range = periodRange(periodChoice.key, periodChoice.custom);
+  function changePeriod(next) { setPeriodChoice(next); savePeriodChoice(next); }
+
+  // QuickBooks mirror for period totals, jobs, reconciliation and aging. Loads alongside the deals;
+  // a failure here never blocks the page (the tiles fall back to the portal's own stage dates).
+  async function loadLedger(force = false) {
+    try {
+      const r = await apiCall(`/api/admin-cashflow?action=ledger${force === true ? '&force=1' : ''}`);
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error ?? 'Failed to load QuickBooks data');
+      setLedger(d.connected ? d : null);
+      setLedgerError(d.syncError ?? '');
+    } catch (err) {
+      setLedgerError(err.message);
+    }
+  }
 
   // `force` is the "Refresh all from QuickBooks" button: it skips the once-a-day throttle for this request.
   async function loadDeals(force = false) {
@@ -7472,7 +7615,7 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
     }
   }
 
-  useEffect(() => { loadDeals(); }, []);
+  useEffect(() => { loadDeals(); loadLedger(); }, []);
 
   // Jump from an Action Item to the matching deal below: expand its schedule,
   // clear any search that might be hiding it, and scroll it into view.
@@ -7614,16 +7757,20 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
     }));
   }
 
-  const totals = deals.reduce((acc, d) => ({
-    contract: acc.contract + d.contract_amount,
-    invoiced: acc.invoiced + d.invoiced,
-    received: acc.received + d.received,
-    balance: acc.balance + d.balance,
-  }), { contract: 0, invoiced: 0, received: 0, balance: 0 });
+
+  const jobsModel = ledger?.invoices ? buildJobs(ledger, deals) : null;
+
+  // The deal list follows the period: deals won, invoiced or paid in it (QuickBooks dates where linked).
+  const ledgerInvoiceDates = new Map((ledger?.invoices ?? []).map((i) => [i.id, i.txnDate]));
+  const dealActiveInPeriod = (d) => periodChoice.key === 'all' || inRange(String(d.closed_at ?? ''), range)
+    || (d.stages ?? []).some((s) => inRange(s.invoice_date, range) || inRange(s.paid_date, range)
+      || (s.qb_invoice_id && inRange(ledgerInvoiceDates.get(String(s.qb_invoice_id)), range)));
+  const [showAllDeals, setShowAllDeals] = useState(false);
 
   // Search + sort don't touch the totals above (those stay whole-book figures,
   // same as the Leads KPI cards) — they only affect which deals are listed below.
   const filteredDeals = deals
+    .filter((d) => showAllDeals || searchQuery.trim() || dealActiveInPeriod(d))
     .filter((d) => !searchQuery.trim() || d.name.toLowerCase().includes(searchQuery.trim().toLowerCase()))
     .slice()
     .sort((a, b) => {
@@ -7699,7 +7846,7 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px', fontSize: '12px', color: '#6b7280' }}>
           <span>QuickBooks data: oldest check {oldestSync ? syncedLabel(oldestSync).replace('Checked QuickBooks ', '') : 'never'}</span>
           <button
-            onClick={() => loadDeals(true)}
+            onClick={() => { loadDeals(true); loadLedger(true); }}
             title="Re-check every linked invoice and estimate in QuickBooks now"
             style={{ padding: '4px 10px', border: '1px solid #e5e7eb', borderRadius: '6px', background: '#fff', fontSize: '12px', color: '#374151', cursor: 'pointer', fontWeight: '600' }}
           >
@@ -7733,19 +7880,15 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(4, 1fr)', gap: '12px', marginBottom: '24px' }}>
-        {[
-          { label: 'Total Contract Value', value: totals.contract, color: '#111827' },
-          { label: 'Total Invoiced', value: totals.invoiced, color: '#b45309' },
-          { label: 'Total Received', value: totals.received, color: '#15803d' },
-          { label: 'Total Outstanding', value: totals.balance, color: totals.balance > 0 ? '#b45309' : '#6b7280' },
-        ].map((k) => (
-          <div key={k.label} style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '16px 20px' }}>
-            <p style={{ margin: '0 0 4px', fontSize: '11px', fontWeight: '700', color: '#9ca3af', textTransform: 'uppercase', letterSpacing: '0.06em' }}>{k.label}</p>
-            <p style={{ margin: 0, fontSize: '24px', fontWeight: '800', color: k.color }}>{formatMoney(k.value)}</p>
-          </div>
-        ))}
-      </div>
+      <PeriodBar choice={periodChoice} onChange={changePeriod} range={range} />
+      {ledgerError && (
+        <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#b45309' }}>
+          QuickBooks totals may be out of date: {ledgerError.slice(0, 160)}{/401|token|auth/i.test(ledgerError) ? ' (QuickBooks needs a fresh sign-in: click “Refresh all from QuickBooks”.)' : ''}
+        </p>
+      )}
+      <FinancialPeriodTiles ledger={ledger} deals={deals} range={range} isMobile={isMobile} />
+      <QbReportCheck range={range} ledger={ledger} />
+      <BacklogTiles model={jobsModel} range={range} isMobile={isMobile} />
 
       {deals.length > 0 && (
         <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '12px', marginBottom: '24px' }}>
@@ -7794,7 +7937,12 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
 
       {deals.length > 0 && (
         <p style={{ margin: '0 0 12px', fontSize: '13px', color: '#9ca3af' }}>
-          {filteredDeals.length} deal{filteredDeals.length !== 1 ? 's' : ''}{searchQuery.trim() ? ' (filtered)' : ''}
+          {filteredDeals.length} deal{filteredDeals.length !== 1 ? 's' : ''}{searchQuery.trim() ? ' (filtered)' : (showAllDeals || periodChoice.key === 'all' ? '' : ' won, invoiced or paid in this period')}
+          {periodChoice.key !== 'all' && !searchQuery.trim() && (
+            <button onClick={() => setShowAllDeals((v) => !v)} style={{ marginLeft: '8px', background: 'none', border: 0, color: '#78350f', cursor: 'pointer', textDecoration: 'underline', fontSize: '13px', padding: 0 }}>
+              {showAllDeals ? 'Only this period' : `Show all ${deals.length}`}
+            </button>
+          )}
         </p>
       )}
 

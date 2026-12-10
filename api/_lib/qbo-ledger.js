@@ -17,6 +17,8 @@ export const TXN_ENTITIES = ['Invoice', 'Payment', 'Estimate', 'CreditMemo', 'Sa
 const CDC_MAX_AGE_MS = 29 * 24 * 60 * 60 * 1000;
 const CDC_INTERVAL_MS = 15 * 60 * 1000;
 const PAGE = 1000;
+// First day of last year: the oldest date any Financial-tab period can ask for.
+const LEDGER_FROM = `${new Date().getFullYear() - 1}-01-01`;
 
 // Keep only what the Financial tab reads, so the first pull stays small and fast.
 function slimRaw(type, e) {
@@ -166,13 +168,20 @@ const linkedIds = (e, type) => (e?.LinkedTxn ?? []).filter((t) => t.TxnType === 
 export async function readLedger(supabase) {
   const rows = [];
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase.from('qb_txn').select('*').eq('deleted', false).range(from, from + 999);
+    // The tab needs last year onward (the "Last year" period) plus anything still open; older history stays in the table only.
+    const { data, error } = await supabase.from('qb_txn').select('*').eq('deleted', false)
+      .or(`txn_date.gte.${LEDGER_FROM},balance.gt.0`).order('txn_type').order('id').range(from, from + 999);
     if (error) throw error;
     rows.push(...(data ?? []));
     if ((data ?? []).length < 1000) break;
   }
-  const { data: custRows, error: custErr } = await supabase.from('qb_customer').select('id, display_name, fully_qualified_name, parent_id, is_job, is_project, active, balance, balance_with_jobs').eq('deleted', false);
-  if (custErr) throw custErr;
+  const custRows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error: custErr } = await supabase.from('qb_customer').select('id, display_name, fully_qualified_name, parent_id, is_job, is_project, active, balance, balance_with_jobs').eq('deleted', false).order('id').range(from, from + 999);
+    if (custErr) throw custErr;
+    custRows.push(...(data ?? []));
+    if ((data ?? []).length < 1000) break;
+  }
 
   const out = { invoices: [], payments: [], estimates: [], creditMemos: [], salesReceipts: [], refunds: [] };
   for (const r of rows) {

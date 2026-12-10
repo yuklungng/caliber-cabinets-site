@@ -150,7 +150,11 @@ export function agingBuckets(ledger, today = todayPacific()) {
 
 // ─── Jobs: one accepted estimate, several invoices (item 3) ──────────────────
 const STAGE_PCTS = [0.5, 0.45, 0.05, 1];
-const ACCEPTED = new Set(['Accepted', 'Closed']);
+// QuickBooks estimate statuses: Pending, Accepted, Closed, Converted (fully progress-invoiced), Rejected.
+const ACCEPTED = new Set(['Accepted', 'Closed', 'Converted']);
+const DONE_STATUSES = new Set(['Closed', 'Converted']);
+// An accepted estimate with nothing invoiced for this long is left over from years of QuickBooks history, not an open job.
+export const STALE_ACCEPTED_DAYS = 180;
 
 /**
  * Build jobs from QuickBooks. A job is an estimate (keyed estimate ID + customer ID)
@@ -161,7 +165,7 @@ const ACCEPTED = new Set(['Accepted', 'Closed']);
  * grouped under the customer's main job as change orders (inferred).
  */
 export function buildJobs(ledger, deals = [], today = todayPacific()) {
-  if (!ledger?.invoices) return { jobs: [], declined: [], pending: [] };
+  if (!ledger?.invoices) return { jobs: [], declined: [], pending: [], stale: [] };
   const cust = customerIndex(ledger);
   const invById = new Map(ledger.invoices.filter((i) => !i.voided).map((i) => [i.id, i]));
 
@@ -228,11 +232,18 @@ export function buildJobs(ledger, deals = [], today = todayPacific()) {
   const jobsByEstimate = new Map();
   const declined = [];
   const pending = [];
+  const stale = [];
+  const invoicesByEstimate = new Map();
+  for (const [id, c] of claimed) {
+    if (!invoicesByEstimate.has(c.estimateId)) invoicesByEstimate.set(c.estimateId, []);
+    invoicesByEstimate.get(c.estimateId).push(id);
+  }
   for (const e of estimates) {
-    const invIds = [...claimed.entries()].filter(([, c]) => c.estimateId === e.id).map(([id]) => id);
+    const invIds = invoicesByEstimate.get(e.id) ?? [];
     const inferred = new Set(invIds.filter((id) => claimed.get(id).inferred));
     const job = makeJob(`est:${e.id}`, e, invIds.map((id) => invById.get(id)), inferred);
     if (e.status === 'Rejected') declined.push(job);
+    else if (invIds.length === 0 && ACCEPTED.has(e.status) && daysBetween(e.txnDate, today) > STALE_ACCEPTED_DAYS) stale.push(job);
     else if (ACCEPTED.has(e.status) || invIds.length > 0) jobsByEstimate.set(e.id, job);
     else pending.push(job);
   }
@@ -263,9 +274,9 @@ export function buildJobs(ledger, deals = [], today = todayPacific()) {
     if (!claimed.has(inv.id)) jobs.push(makeJob(`inv:${inv.id}`, null, [inv], new Set()));
   }
 
-  for (const j of [...jobs, ...declined, ...pending]) Object.assign(j, jobMetrics(j, today));
+  for (const j of [...jobs, ...declined, ...pending, ...stale]) Object.assign(j, jobMetrics(j, today));
   jobs.sort((a, b) => String(b.startDate).localeCompare(String(a.startDate)));
-  return { jobs, declined, pending };
+  return { jobs, declined, pending, stale };
 }
 
 function jobMetrics(job, today) {
@@ -280,14 +291,17 @@ function jobMetrics(job, today) {
   const baseInvoiced = job.invoices.reduce((s, i) => s + i.total, 0);
   const basePct = baseTotal > 0 ? baseInvoiced / baseTotal : 1;
   let nextStep = null;
-  if (job.estimate) {
+  // Closed / Converted in QuickBooks means billing on that estimate is finished, whatever was linked.
+  if (job.estimate && !DONE_STATUSES.has(job.estimate.status)) {
     if (basePct < 0.49) nextStep = '50% deposit';
     else if (basePct < 0.94) nextStep = '45% before delivery';
     else if (basePct < 0.995) nextStep = '5% final';
   }
   const unbilledCO = job.changeOrders.filter((c) => c.invoices.length === 0);
   if (!nextStep && unbilledCO.length) nextStep = `Change order${unbilledCO.length > 1 ? 's' : ''} (100%)`;
-  const complete = !nextStep && invoiced >= total - 1 && open <= 0.01;
+  // Closed / Converted estimates often invoice a little under the estimate (tax, discount lines): nothing owed = done.
+  const billingDone = (job.estimate && DONE_STATUSES.has(job.estimate.status)) || invoiced >= total - 1;
+  const complete = !nextStep && billingDone && open <= 0.01;
   const oldestOpen = allInvoices.filter((i) => i.balance > 0.005).sort((a, b) => String(a.txnDate).localeCompare(String(b.txnDate)))[0];
   return {
     total,
@@ -303,17 +317,38 @@ function jobMetrics(job, today) {
   };
 }
 
-/** Backlog tiles (item 6). Open-job counts are as of today; average job size follows the period. */
+/**
+ * Backlog tiles (item 6), counted per customer the way the office counts jobs: a customer's room
+ * estimates (sub-customers and projects rolled up) are one job. Open = invoiced and not yet fully
+ * billed and paid; as of today. Average job size follows the period (jobs whose first estimate is in it).
+ */
+function groupByCustomer(jobs) {
+  const map = new Map();
+  for (const j of jobs) {
+    const g = map.get(j.rootCustomerId) ?? { customerId: j.rootCustomerId, name: j.deal?.name ?? j.customerName, jobs: [], total: 0, paid: 0, open: 0, startDate: j.startDate };
+    g.jobs.push(j);
+    g.total += j.total;
+    g.paid += j.paid;
+    g.open += j.open;
+    if (j.startDate && (!g.startDate || j.startDate < g.startDate)) g.startDate = j.startDate;
+    map.set(j.rootCustomerId, g);
+  }
+  return [...map.values()];
+}
+
 export function backlogTiles(jobs, range) {
-  const open = jobs.filter((j) => !j.complete);
-  const started = jobs.filter((j) => inRange(j.startDate, range));
+  const openJobs = jobs.filter((j) => !j.complete);
+  const openInvoiced = groupByCustomer(openJobs.filter((j) => j.invoices.length > 0));
+  const notYetInvoiced = groupByCustomer(openJobs.filter((j) => j.invoices.length === 0)).filter((g) => !openInvoiced.some((o) => o.customerId === g.customerId));
+  const started = groupByCustomer(jobs).filter((g) => inRange(g.startDate, range));
   return {
-    openJobs: open.length,
-    openOverTarget: open.filter((j) => j.total > TARGET_JOB_SIZE).length,
-    invoicedUnpaid: open.filter((j) => j.hasUnpaidInvoice).length,
-    avgJobSize: started.length ? round2(started.reduce((s, j) => s + j.total, 0) / started.length) : null,
+    openJobs: openInvoiced.length,
+    acceptedNotInvoiced: notYetInvoiced.length,
+    openOverTarget: openInvoiced.filter((g) => g.total > TARGET_JOB_SIZE).length,
+    invoicedUnpaid: openInvoiced.filter((g) => g.paid <= 0.01).length,
+    avgJobSize: started.length ? round2(started.reduce((s, g) => s + g.total, 0) / started.length) : null,
     startedCount: started.length,
-    openValue: round2(open.reduce((s, j) => s + (j.total - j.paid), 0)),
+    openValue: round2(openInvoiced.reduce((s, g) => s + (g.total - g.paid), 0)),
   };
 }
 

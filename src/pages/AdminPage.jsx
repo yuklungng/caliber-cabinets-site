@@ -7580,10 +7580,10 @@ function BacklogTiles({ model, range, isMobile }) {
   if (!model) return null;
   const b = backlogTiles(model.jobs, range);
   const tiles = [
-    { label: 'Open jobs', value: String(b.openJobs), sub: `${formatMoney(b.openValue)} still to collect`, tip: 'Accepted QuickBooks estimates (plus older invoice-only jobs) not yet fully invoiced and paid. As of today.' },
-    { label: 'Average job size', value: b.avgJobSize == null ? '—' : formatMoney(b.avgJobSize), sub: `${b.startedCount} job${b.startedCount === 1 ? '' : 's'} in period`, tip: `Average estimate total (with change orders) for jobs whose estimate date is in this period. Target about ${formatMoney(TARGET_JOB_SIZE)}.` },
-    { label: `Open jobs over ${formatMoney(TARGET_JOB_SIZE)}`, value: String(b.openOverTarget), tip: 'Open jobs whose estimate total (with change orders) is above the target job size. As of today.' },
-    { label: 'Invoiced, unpaid', value: String(b.invoicedUnpaid), color: b.invoicedUnpaid ? '#b45309' : '#111827', tip: 'Open jobs with at least one QuickBooks invoice that has received no payment at all. As of today.' },
+    { label: 'Open jobs', value: String(b.openJobs), sub: `${formatMoney(b.openValue)} still to collect${b.acceptedNotInvoiced ? ` · ${b.acceptedNotInvoiced} accepted, not invoiced` : ''}`, tip: 'Customers with an invoiced job not yet fully billed and paid (a customer’s room estimates count as one job). Accepted estimates with no invoice yet are shown separately. As of today.' },
+    { label: 'Average job size', value: b.avgJobSize == null ? '—' : formatMoney(b.avgJobSize), sub: `${b.startedCount} job${b.startedCount === 1 ? '' : 's'} in period`, tip: `Average job total (a customer’s estimates and change orders together) for jobs whose first estimate date is in this period. Target about ${formatMoney(TARGET_JOB_SIZE)}.` },
+    { label: `Open jobs over ${formatMoney(TARGET_JOB_SIZE)}`, value: String(b.openOverTarget), tip: 'Open jobs whose combined estimate total is above the target job size. As of today.' },
+    { label: 'Invoiced, unpaid', value: String(b.invoicedUnpaid), color: b.invoicedUnpaid ? '#b45309' : '#111827', tip: 'Open jobs that have been invoiced but have received no payment at all yet. As of today.' },
   ];
   return (
     <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(4, 1fr)', gap: '12px', marginBottom: '24px' }}>

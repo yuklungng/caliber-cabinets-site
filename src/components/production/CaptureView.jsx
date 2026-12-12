@@ -53,6 +53,7 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
   const [done, setDone] = useState('');
   const [reading, setReading] = useState(() => new Set()); // captures being read in the background on this page
   const camRef = useRef(null), libRef = useRef(null);
+  const [left, setLeft] = useState([]); // lines the reader left out (not parts); Mike can put one back
 
   const grouped = jobs.some((j) => 'recent' in j);
   const jobOptions = useMemo(() => (grouped ? jobs : [...jobs].sort((a, b) => String(b.jobRef).localeCompare(String(a.jobRef), undefined, { numeric: true }))), [jobs, grouped]);
@@ -64,7 +65,7 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
   useEffect(() => { loadOpen(); }, []);
 
   function showReview(c, photoUrl) {
-    setCap(c); setRows(toRows(c.lines)); setJobRef(c.jobRef ?? c.suggestedJobRef ?? '');
+    setCap(c); setRows(toRows(c.lines)); setLeft((c.ignored ?? []).map((x) => ({ ...x, key: ++keySeq }))); setJobRef(c.jobRef ?? c.suggestedJobRef ?? '');
     if (photoUrl) setPhoto(photoUrl);
     setStage('review');
   }
@@ -168,7 +169,7 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
               : jobOptions.map(jobOption)}
           </select>
           <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '4px' }}>
-            First line read as “{cap.firstLine ?? 'nothing'}”.
+            Job line read as “{cap.firstLine ?? 'nothing'}”.
             {cap.suggestedJobRef && ` Job ${cap.suggestedJobRef} filled in from it.`}
             {suggestedMissing && <span style={{ color: '#b45309' }}> Job #{cap.jobNumber} is not in the job list; pick the job.</span>}
           </div>
@@ -196,6 +197,20 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
           );
         })}
         <button type="button" onClick={() => setRows((rs) => [...rs, { key: ++keySeq, qty: '', text: '', raw: '', needsQty: false, likely: null, match: null }])} style={{ ...btn, width: '100%', marginBottom: '12px' }}>+ Add a line</button>
+        {left.length > 0 && (
+          <details style={{ fontSize: '13px', color: '#6b7280', margin: '0 0 12px' }}>
+            <summary style={{ cursor: 'pointer' }}>Left out {left.length} line{left.length === 1 ? '' : 's'} that did not look like parts</summary>
+            {left.map((x) => (
+              <div key={x.key} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '6px 0', borderBottom: '1px solid #f3f4f6' }}>
+                <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>“{x.text}” <span style={{ color: '#9ca3af' }}>({x.why})</span></span>
+                <button type="button" style={{ ...btn, padding: '4px 10px' }} onClick={() => {
+                  setRows((rs) => [...rs, ...toRows([{ text: x.text, read: x.text }])]);
+                  setLeft((ls) => ls.filter((y) => y.key !== x.key));
+                }}>Put back</button>
+              </div>
+            ))}
+          </details>
+        )}
         {err && <p style={{ color: '#b91c1c' }}>{err}</p>}
         <div style={{ position: 'sticky', bottom: 0, background: '#fff', padding: '8px 0', display: 'grid', gap: '8px' }}>
           {!jobRef && <div style={{ fontSize: '13px', color: '#b45309' }}>Pick the job to save.</div>}
@@ -221,7 +236,7 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
         <button type="button" onClick={() => libRef.current?.click()} style={{ ...big, background: '#fff', color: '#78350f', border: '2px solid #78350f' }}>Choose from photos</button>
       </div>
       <p style={{ fontSize: '13px', color: '#6b7280', margin: '0 0 12px' }}>
-        Lay the sheet flat in good light and fill the frame. The list is read on Caliber's server (no AI service), and nothing reaches a job until you check the lines and tap Save. Keep using the Google Sheet as usual during the trial.
+        Lay the sheet flat in good light and fill the frame with the sheet, so no calendar or screen shows around it. Upright or sideways both work. The list is read on Caliber's server (no AI service), and nothing reaches a job until you check the lines and tap Save. Keep using the Google Sheet as usual during the trial.
       </p>
       {done && <p style={{ color: '#166534', fontWeight: '600' }}>{done}</p>}
       {err && <p style={{ color: '#b91c1c' }}>{err}</p>}

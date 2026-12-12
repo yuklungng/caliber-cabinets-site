@@ -2,7 +2,7 @@
 // Run: node scripts/test-production-capture.mjs
 // Add --read <photo> to also run the OCR models on one photo and print what they read (needs the models in api/_lib/ocr/models).
 import assert from 'node:assert/strict';
-import { acceptRetry, jobNumberOf, likelyQty, matchPart, parseQty } from '../api/_lib/ocr/rules.js';
+import { acceptRetry, findJobLine, jobNumberOf, junkReason, likelyQty, matchPart, parseQty } from '../api/_lib/ocr/rules.js';
 import { cleanSaveLines, orderJobsForPicker } from '../api/_lib/productionCapture.js';
 
 let failed = 0;
@@ -74,6 +74,26 @@ check('save checks', () => {
   assert.throws(() => cleanSaveLines([{ qty: 1, text: 'x'.repeat(301) }]), /too long/);
   assert.throws(() => cleanSaveLines([{ qty: 1, text: 'x', partId: 'nope' }]), /invalid/);
   assert.throws(() => cleanSaveLines(Array.from({ length: 201 }, () => ({ text: 'x' }))), /up to 200/);
+});
+
+check('job line: first line, or a later "#NNNN" line with what is above it left out', () => {
+  assert.equal(findJobLine(['#1234-Smith', '4) Hinges']).index, 0);
+  assert.equal(findJobLine(['ESTRADA MAIN HOUSE', '4) Hinges']).index, 0); // no number: still the job line
+  assert.equal(findJobLine(['5', 'remaining days WEDNESDAY', '03', '#1234SMITH 10/8/25', '15) 21" Guides']).index, 3);
+  assert.equal(findJobLine(['4) Hinges', '2) Guides']).index, -1);
+  assert.equal(findJobLine(['4) Hinges', '#1234 Smith']).index, -1); // a list that starts with a part has no job line
+  assert.equal(findJobLine([]).index, -1);
+});
+
+check('junk lines: other scripts, unclear reads, bare dates; numbers and clear quantities stay', () => {
+  assert.equal(junkReason('DWC 2后 第一=科 0508 B トEU 620', 0.52), 'not English text');
+  assert.equal(junkReason('541.32.460 Lemans 60', 0.98), null);
+  assert.equal(junkReason('21” Grass Guides × 2 • stock', 0.9), null);
+  assert.equal(junkReason('ab', 0.3), 'unclear');
+  assert.equal(junkReason('15) 21" Guides', 0.2), null);
+  assert.equal(junkReason('10/8/25', 0.94), 'a date');
+  assert.equal(junkReason('2200', 0.43), null); // can be a part number
+  assert.equal(junkReason('  ', 0.9), 'empty');
 });
 
 check('job picker: recent jobs (this or last year, or newest numbers) first, temporary refs on top', () => {

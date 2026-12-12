@@ -88,7 +88,7 @@ export function orderJobsForPicker(rows, today = new Date()) {
 const shapeCapture = (c, extra = {}) => ({
   id: c.id, status: c.status, jobRef: c.job_ref, firstLine: c.first_line,
   jobNumber: c.read_lines?.jobNumber ?? null, suggestedJobRef: c.read_lines?.suggestedJobRef ?? null,
-  lines: c.read_lines?.items ?? [], reader: c.reader, readMs: c.read_ms, error: c.error,
+  lines: c.read_lines?.items ?? [], ignored: c.read_lines?.ignored ?? [], reader: c.reader, readMs: c.read_ms, error: c.error,
   createdBy: c.created_by, createdAt: c.created_at, savedBy: c.saved_by, savedAt: c.saved_at,
   ...extra,
 });
@@ -178,7 +178,7 @@ export async function handleCapture(req, res, auth, { tbl, tableMode }) {
             .eq('job_number', read.jobNumber).is('removed_at', null).limit(1).maybeSingle());
           suggestedJobRef = job?.job_ref ?? null;
         }
-        const readLines = { jobLine: read.jobLine, jobNumber: read.jobNumber, suggestedJobRef, items, size: read.size };
+        const readLines = { jobLine: read.jobLine, jobNumber: read.jobNumber, suggestedJobRef, items, ignored: read.ignored ?? [], rotated: read.rotated ?? 0, size: read.size };
         const row = must(await supabase.from(t).update({
           status: 'review', first_line: read.jobLine, read_lines: readLines, reader: READER_VERSION, read_ms: read.ms,
           error: null, job_ref: cap.job_ref ?? suggestedJobRef,

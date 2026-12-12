@@ -73,6 +73,37 @@ export function jobNumberOf(line) {
   return m ? m[1] : null;
 }
 
+/**
+ * Finds the job line among the grouped lines. The first line is the job unless it carries a clear quantity (the
+ * migration's rule); but when the first line is neither a job number nor a part and a later line has "#NNNN" and the first line has no job number, that later line is the
+ * job and every line above it is something else in the photo (a calendar, a screen). Returns { index, jobLine } or
+ * { index: -1 } when no job line was found.
+ */
+export function findJobLine(texts) {
+  if (!texts.length) return { index: -1 };
+  if (jobNumberOf(texts[0])) return { index: 0 };
+  if (parseQty(texts[0])) return { index: -1 }; // the list starts with a part: keep every line
+  const k = texts.findIndex((t, i) => i > 0 && /#\s*\d{4,5}(?!\d)/.test(t));
+  return { index: k > 0 ? k : 0 };
+}
+
+/**
+ * Why a line read from the photo is not a parts line, or null when it may be one. Catches what the 12/9 test photos
+ * picked up from around the sheet: text in other scripts (the model reads noise as Chinese or Japanese), very unsure
+ * reads, a bare date (a bare number stays: it can be a part number). A line with a clear "N)" quantity is always kept.
+ */
+export function junkReason(text, score) {
+  const t = String(text ?? '').trim();
+  if (!t) return 'empty';
+  if (parseQty(t)) return null;
+  const chars = t.replace(/\s/g, '');
+  const foreign = [...chars].filter((ch) => !/[\x21-\x7E°½¼¾‘’“”′″•×]/.test(ch)).length;
+  if (foreign / chars.length > 0.15) return 'not English text';
+  if (score < 0.4) return 'unclear';
+  if (/^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$/.test(t)) return 'a date';
+  return null;
+}
+
 /** Whether an enlarged re-read of a line's left edge may settle its quantity: same text after the quantity. */
 export function acceptRetry(original, retryText) {
   const q2 = parseQty(retryText);

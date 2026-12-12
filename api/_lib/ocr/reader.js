@@ -1,4 +1,4 @@
-/* global process */
+/* global process, Buffer */
 // Server-side reader for parts-list photos: PaddleOCR PP-OCRv6 medium (detection + recognition), converted to ONNX
 // (half precision) and run with onnxruntime-node. No AI service and no key; the photo never leaves Supabase and Vercel.
 // Ported from the migration's Python pipeline: exif rotate, longest side 1200, autocontrast, sharpen; DB detection;
@@ -8,10 +8,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ort from 'onnxruntime-node';
 import sharp from 'sharp';
-import { acceptRetry, groupLineObjects, jobNumberOf, likelyQty, parseQty } from './rules.js';
+import { acceptRetry, findJobLine, groupLineObjects, jobNumberOf, junkReason, likelyQty, parseQty } from './rules.js';
 
 /** Version of models and rules, stored with each capture so a later change shows in the data. */
-export const READER_VERSION = 'pp-ocrv6-medium-fp16@1';
+export const READER_VERSION = 'pp-ocrv6-medium-fp16@2';
 
 // On Vercel the models are bundled through vercel.json includeFiles at the same path under the function root.
 const candidates = [path.join(process.cwd(), 'api/_lib/ocr/models'), path.join(path.dirname(fileURLToPath(import.meta.url)), 'models')];
@@ -259,22 +259,80 @@ async function readRegion(img, box, det, rec) {
   return lines[0]?.text ?? '';
 }
 
+/** Turns raw pixels a quarter turn: clockwise (cw) or counter-clockwise. */
+function rotate90(img, cw) {
+  const { data, w, h, c } = img, out = Buffer.alloc(data.length);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const nx = cw ? h - 1 - y : y, ny = cw ? x : w - 1 - x;
+    data.copy(out, (ny * h + nx) * c, (y * w + x) * c, (y * w + x + 1) * c);
+  }
+  return { data: out, w: h, h: w, c };
+}
+
+// Share of the found text (by area) in boxes standing upright: most of it means the sheet was photographed sideways.
+function uprightShare(rects) {
+  let up = 0, all = 0;
+  for (const r of rects) {
+    const a = r.w * r.h * r.sx * r.sy;
+    all += a;
+    const px = Math.hypot(r.u[0] * r.sx, r.u[1] * r.sy) * r.w, py = Math.hypot(r.u[1] * r.sx, r.u[0] * r.sy) * r.h;
+    if (py / px >= 1.5) up += a;
+  }
+  return all ? up / all : 0;
+}
+
+// How well a set of words reads as a list: lines with a clear "N)" quantity first, then the mean confidence.
+function listScore(words) {
+  const lines = groupLineObjects(words);
+  const clear = lines.filter((l) => parseQty(l.text)).length;
+  const mean = words.length ? words.reduce((s, w) => s + w.score, 0) / words.length : 0;
+  return clear + mean;
+}
+
 /**
- * Reads a handwritten parts list. The first line is the job, unless it carries a clear quantity; "N)" is a quantity;
- * a line without one is read again from an enlarged crop of its left edge; if that does not settle it, the migration's
- * repairs may give a "likely" quantity (highlighted for Mike), else the quantity is left empty and flagged.
- * Returns { jobLine, jobNumber, items: [{ text, read, qty, qtyClear, qtyLikely?, retried, retryRead?, score, box }], ms, size }.
+ * Reads a handwritten parts list. A sheet photographed sideways is turned upright first (both quarter turns are read
+ * and the one that reads more like a list wins). The job line is the first line, or a later line with "#NNNN" when
+ * the first has no job number (lines above it are left out). "N)" is a quantity; a line without one is read again
+ * from an enlarged crop of its left edge; if that does not settle it, the migration's repairs may give a "likely"
+ * quantity (highlighted for Mike), else the quantity is left empty and flagged. Lines that are not parts (other
+ * scripts, unclear reads, bare dates) are left out and returned separately so Mike can put them back.
+ * Returns { jobLine, jobNumber, items: [{ text, read, qty, qtyClear, qtyLikely?, retried, retryRead?, score, box }],
+ * ignored: [{ text, why }], rotated, ms, size }.
  */
 export async function readList(input) {
   const t0 = performance.now();
   const { det, rec } = await load();
-  const img = await prepare(input);
-  const words = await recognise(img, await detect(img, det), rec);
+  let img = await prepare(input);
+  let rects = await detect(img, det);
+  let words;
+  let rotated = 0;
+  if (uprightShare(rects) > 0.5) {
+    const tries = [];
+    for (const cw of [true, false]) {
+      const turned = rotate90(img, cw);
+      const r = await detect(turned, det);
+      const w = await recognise(turned, r, rec);
+      tries.push({ img: turned, words: w, score: listScore(w), deg: cw ? 90 : 270 });
+    }
+    const best = tries[0].score >= tries[1].score ? tries[0] : tries[1];
+    ({ img, words } = best);
+    rotated = best.deg;
+  } else {
+    words = await recognise(img, rects, rec);
+  }
   const lines = groupLineObjects(words);
+  const ignored = [];
+  const found = findJobLine(lines.map((l) => l.text));
   let jobLine = null;
-  if (lines.length && !parseQty(lines[0].text)) jobLine = lines.shift();
+  if (found.index >= 0) {
+    for (const l of lines.slice(0, found.index)) ignored.push({ text: l.text, why: 'above the job line' });
+    jobLine = lines[found.index];
+    lines.splice(0, found.index + 1);
+  }
   const items = [];
   for (const l of lines) {
+    const why = junkReason(l.text, l.score);
+    if (why) { ignored.push({ text: l.text, why }); continue; }
     const item = { text: l.text, read: l.text, qty: null, qtyClear: false, retried: false, score: +l.score.toFixed(3), box: l.box };
     let q = parseQty(l.text);
     if (!q) {
@@ -291,5 +349,5 @@ export async function readList(input) {
     }
     items.push(item);
   }
-  return { jobLine: jobLine?.text ?? null, jobNumber: jobNumberOf(jobLine?.text), items, ms: Math.round(performance.now() - t0), size: [img.w, img.h] };
+  return { jobLine: jobLine?.text ?? null, jobNumber: jobNumberOf(jobLine?.text), items, ignored, rotated, ms: Math.round(performance.now() - t0), size: [img.w, img.h] };
 }

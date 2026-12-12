@@ -2,7 +2,7 @@
 // Run: node scripts/test-production-capture.mjs
 // Add --read <photo> to also run the OCR models on one photo and print what they read (needs the models in api/_lib/ocr/models).
 import assert from 'node:assert/strict';
-import { acceptRetry, findJobLine, jobNumberOf, junkReason, likelyQty, matchPart, parseQty } from '../api/_lib/ocr/rules.js';
+import { acceptLikelyRetry, acceptRetry, findJobLine, fixPartNumbers, gapQty, jobNumberOf, junkReason, likelyQty, matchPart, parseQty } from '../api/_lib/ocr/rules.js';
 import { cleanSaveLines, orderJobsForPicker } from '../api/_lib/productionCapture.js';
 
 let failed = 0;
@@ -74,6 +74,36 @@ check('save checks', () => {
   assert.throws(() => cleanSaveLines([{ qty: 1, text: 'x'.repeat(301) }]), /too long/);
   assert.throws(() => cleanSaveLines([{ qty: 1, text: 'x', partId: 'nope' }]), /invalid/);
   assert.throws(() => cleanSaveLines(Array.from({ length: 201 }, () => ({ text: 'x' }))), /up to 200/);
+});
+
+check('re-read of a line that starts at the part: "D" before it is a likely 1, a stray mark in front is skipped', () => {
+  assert.deepEqual(acceptLikelyRetry('4WCBM-15DM-1 1Bin Trash', 'D4WCBM-15'), { qty: 1, rest: '4WCBM-15DM-1 1Bin Trash', why: 'D as 1)' });
+  assert.deepEqual(acceptLikelyRetry('448-BCSC-5C pullout', 'TD448-BCSC'), { qty: 1, rest: '448-BCSC-5C pullout', why: 'D as 1)' });
+  assert.equal(acceptLikelyRetry('448-BCSC-5C pullout', 'D 4WCBM'), null); // a different line
+  assert.equal(acceptLikelyRetry('448-BCSC-5C pullout', '448-BCSC'), null);
+  assert.deepEqual(acceptRetry('448-BCSC-11C Pullout', '1) 448-BCSC-110'), { qty: 1, rest: '448-BCSC-11C Pullout' });
+});
+
+check('a quantity read on its own left of a line', () => {
+  assert.equal(gapQty('D'), 1);
+  assert.equal(gapQty('1)'), 1);
+  assert.equal(gapQty('(12)'), 12);
+  assert.equal(gapQty(' 3 ) '), 3);
+  assert.equal(gapQty('1'), null); // a bare stroke is not trusted
+  assert.equal(gapQty('I'), null);
+  assert.equal(gapQty(''), null);
+  assert.equal(gapQty('ab'), null);
+});
+
+check('look-alike letters inside number part numbers', () => {
+  assert.equal(fixPartNumbers('541.0b.158 Revo shelf'), '541.06.158 Revo shelf');
+  assert.equal(fixPartNumbers('541.O6.l58'), '541.06.158');
+  assert.equal(fixPartNumbers('448-BCSC-8C pullout'), '448-BCSC-8C pullout'); // real letters stay
+  assert.equal(fixPartNumbers('4WCBM-15DM-1'), '4WCBM-15DM-1');
+  assert.equal(fixPartNumbers('5WB-2430'), '5WB-2430');
+  assert.equal(fixPartNumbers('635-128SN rails'), '635-128SN rails');
+  assert.equal(fixPartNumbers('541.06.158B'), '541.06.158B'); // last character never changed
+  assert.equal(fixPartNumbers('21" Salice Guides'), '21" Salice Guides');
 });
 
 check('job line: first line, or a later "#NNNN" line with what is above it left out', () => {

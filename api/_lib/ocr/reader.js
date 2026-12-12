@@ -8,10 +8,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ort from 'onnxruntime-node';
 import sharp from 'sharp';
-import { acceptRetry, findJobLine, groupLineObjects, jobNumberOf, junkReason, likelyQty, parseQty } from './rules.js';
+import { acceptLikelyRetry, acceptRetry, findJobLine, fixPartNumbers, gapQty, groupLineObjects, jobNumberOf, junkReason, likelyQty, parseQty } from './rules.js';
 
 /** Version of models and rules, stored with each capture so a later change shows in the data. */
-export const READER_VERSION = 'pp-ocrv6-medium-fp16@2';
+export const READER_VERSION = 'pp-ocrv6-medium-fp16@3';
 
 // On Vercel the models are bundled through vercel.json includeFiles at the same path under the function root.
 const candidates = [path.join(process.cwd(), 'api/_lib/ocr/models'), path.join(path.dirname(fileURLToPath(import.meta.url)), 'models')];
@@ -289,6 +289,15 @@ function listScore(words) {
   return clear + mean;
 }
 
+// Reads the strip between the list's left edge and a line's first word as one box, without detection: a tall "1)"
+// that runs into the lines above and below is not boxed by the detector but still reads here.
+async function readGap(img, x0, y0, x1, y1, rec) {
+  const w = x1 - x0, h = y1 - y0;
+  if (w < 4 || h < 4) return '';
+  const words = await recognise(img, [{ c: [(x0 + x1) / 2, (y0 + y1) / 2], u: [1, 0], w, h, sx: 1, sy: 1 }], rec);
+  return words[0]?.text ?? '';
+}
+
 /**
  * Reads a handwritten parts list. A sheet photographed sideways is turned upright first (both quarter turns are read
  * and the one that reads more like a list wins). The job line is the first line, or a later line with "#NNNN" when
@@ -329,24 +338,44 @@ export async function readList(input) {
     jobLine = lines[found.index];
     lines.splice(0, found.index + 1);
   }
-  const items = [];
+  const parts = [];
   for (const l of lines) {
     const why = junkReason(l.text, l.score);
-    if (why) { ignored.push({ text: l.text, why }); continue; }
+    if (why) ignored.push({ text: l.text, why }); else parts.push(l);
+  }
+  // The list's left edge: where its quantities are written. A line whose first word starts well right of it may have
+  // a quantity mark the detector missed (a "1)" closed up like a "D"), so its retry crop starts at this edge.
+  const leftEdge = Math.min(...parts.map((l) => l.box[0]));
+  const items = [];
+  for (const l of parts) {
     const item = { text: l.text, read: l.text, qty: null, qtyClear: false, retried: false, score: +l.score.toFixed(3), box: l.box };
     let q = parseQty(l.text);
     if (!q) {
       item.retried = true;
-      const first = l.words[0];
-      const again = await readRegion(img, [first.box[0], first.box[1], Math.min(first.box[2], first.box[0] + (first.box[3] - first.box[1]) * 4), first.box[3]], det, rec);
+      const first = l.words[0], h = first.box[3] - first.box[1];
+      const x0 = first.box[0] - leftEdge > h * 0.8 ? leftEdge : first.box[0];
+      const again = await readRegion(img, [x0, first.box[1], Math.min(first.box[2], first.box[0] + h * 4), first.box[3]], det, rec);
       item.retryRead = again;
       q = acceptRetry(l.text, again);
+      if (!q) {
+        const lr = acceptLikelyRetry(l.text, again);
+        if (lr) { item.qty = lr.qty; item.qtyLikely = `${lr.why} (re-read)`; item.text = lr.rest; }
+      }
     }
     if (q) { item.qty = q.qty; item.qtyClear = true; item.text = q.rest; }
-    else {
+    else if (!item.qtyLikely) {
       const lq = likelyQty(l.text);
       if (lq) { item.qty = lq.qty; item.qtyLikely = lq.why; item.text = lq.rest; }
     }
+    // Last resort: the line starts well right of the list's edge and nothing gave a quantity, so read the gap.
+    const first = l.words[0], h = first.box[3] - first.box[1];
+    if (!q && !item.qtyLikely && first.box[0] - leftEdge > h * 0.8) {
+      const gap = await readGap(img, Math.max(0, leftEdge - h * 0.6), first.box[1] - h * 0.25, first.box[0] - 2, first.box[3] + h * 0.25, rec);
+      item.gapRead = gap;
+      const g = gapQty(gap);
+      if (g) { item.qty = g; item.qtyLikely = 'mark left of the line'; }
+    }
+    item.text = fixPartNumbers(item.text);
     items.push(item);
   }
   return { jobLine: jobLine?.text ?? null, jobNumber: jobNumberOf(jobLine?.text), items, ignored, rotated, ms: Math.round(performance.now() - t0), size: [img.w, img.h] };

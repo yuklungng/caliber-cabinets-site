@@ -107,11 +107,63 @@ export function junkReason(text, score) {
 /** Whether an enlarged re-read of a line's left edge may settle its quantity: same text after the quantity. */
 export function acceptRetry(original, retryText) {
   const q2 = parseQty(retryText);
-  if (!q2) return null;
-  const tail = String(original).replace(/^[([]?\s*\d{1,3}\s*[)\]]?\s*/, '');
+  return q2 ? sameLine(original, q2) : null;
+}
+
+/**
+ * Like acceptRetry, for a re-read that only gives a likely quantity: "D" for a "1)" written closed up, or "N.)".
+ * Returns { qty, rest, why } or null. (When the first read missed the mark altogether, the line starts at the part.)
+ */
+export function acceptLikelyRetry(original, retryText) {
+  const t = String(retryText ?? '').trim();
+  // A stray mark from the line above can sit in front ("TD448-…"): also try without the first character.
+  for (const cand of [t, t.length > 3 ? t.slice(1).trim() : null]) {
+    const lq = cand && likelyQty(cand);
+    if (!lq || !['D as 1)', 'dot-paren'].includes(lq.why)) continue;
+    const same = sameLine(original, lq);
+    if (same) return { ...same, why: lq.why };
+  }
+  return null;
+}
+
+/** A quantity read on its own left of a line: "3)", "(12)", or a "1)" written closed up ("D", "I)", "|)"). */
+export function gapQty(text) {
+  const t = String(text ?? '').replace(/\s/g, '');
+  const m = t.match(/^[([]?(\d{1,3})[)\]]$/);
+  if (m) return Number(m[1]);
+  return /^(?:D|[1Il|]\))$/.test(t) ? 1 : null; // not a bare "1" or "I": a stroke beside a line is often not a quantity
+}
+
+// The re-read's text after its quantity must start like the original line (with or without the original's own
+// leading number, which may be a misread quantity or the start of a part number such as 448-BCSC).
+function sameLine(original, q) {
   const norm = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, '');
-  const head = norm(q2.rest).slice(0, 4);
-  return head.length >= 2 && norm(tail).startsWith(head) ? { qty: q2.qty, rest: tail } : null;
+  const head = norm(q.rest).slice(0, 4);
+  if (head.length < 2) return null;
+  const whole = String(original).trim();
+  if (norm(whole).startsWith(head)) return { qty: q.qty, rest: whole };
+  const tail = whole.replace(/^[([]?\s*\d{1,3}\s*[)\]]?\s*/, '');
+  return norm(tail).startsWith(head) ? { qty: q.qty, rest: tail } : null;
+}
+
+// Letters the reader mistakes for digits, fixed only inside a part number made of digits and . or - (541.0b.158).
+const DIGIT_FOR = { b: '6', O: '0', o: '0', D: '0', l: '1', I: '1', '|': '1', S: '5', s: '5', Z: '2', z: '2', B: '8', g: '9', q: '9' };
+/**
+ * Fixes "541.0b.158" to "541.06.158": in a word of 5+ characters with . or -, at least 4 digits and at most 2 letters,
+ * a look-alike letter between digits, dots or dashes (not at either end, next to a digit) becomes that digit.
+ */
+export function fixPartNumbers(text) {
+  return String(text ?? '').split(' ').map((w) => {
+    const letters = (w.match(/[A-Za-z|]/g) ?? []).length, digits = (w.match(/\d/g) ?? []).length;
+    if (w.length < 5 || digits < 4 || letters === 0 || letters > 2 || !/[.-]/.test(w) || /[^\w.|-]/.test(w)) return w;
+    const chars = [...w];
+    return chars.map((ch, i) => {
+      const fix = DIGIT_FOR[ch];
+      if (!fix) return ch;
+      const ok = (c) => c !== undefined && /[\d.-]/.test(c); // never the first or last character
+      return ok(chars[i - 1]) && ok(chars[i + 1]) && (/\d/.test(chars[i - 1] ?? '') || /\d/.test(chars[i + 1] ?? '')) ? fix : ch;
+    }).join('');
+  }).join(' ');
 }
 
 // ---- Matching a line to a vendor catalog part ----

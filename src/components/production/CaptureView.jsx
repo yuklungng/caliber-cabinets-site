@@ -220,6 +220,11 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
           <button type="button" disabled={!canSave} onClick={save} style={{ ...big, background: canSave ? '#78350f' : '#d1d5db', color: '#fff' }}>{saving ? 'Saving…' : `Save to ${jobRef || 'job'}`}</button>
           <div style={{ display: 'flex', gap: '8px' }}>
             <button type="button" onClick={() => { setStage('home'); setCap(null); loadOpen(); }} style={{ ...btn, flex: 1 }}>Finish later</button>
+            <button type="button" onClick={async () => {
+              const id = cap.id;
+              setErr(''); setStage('working');
+              try { showReview(await read(id)); } catch (ex) { setErr(ex.message); setStage('review'); }
+            }} style={{ ...btn, flex: 1 }}>Read again</button>
             <button type="button" onClick={() => discard(cap.id)} style={{ ...btn, flex: 1, color: '#b91c1c' }}>Discard</button>
           </div>
         </div>

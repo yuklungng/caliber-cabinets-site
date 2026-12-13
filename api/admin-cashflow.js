@@ -3,7 +3,8 @@ import './_lib/readonly.js';
 import { createClient } from '@supabase/supabase-js';
 import { batchGetDealStages, createDealNote, getAllPipelineDeals } from './_lib/hubspot.js';
 import { checkAuth } from './_lib/auth.js';
-import { startConnect, completeConnect, getConnectionStatus, disconnect as qbDisconnect, qbQuery, qbGetInvoice, qbGetEstimate, qbGetInvoicesForCustomer, qbGetPaymentsForCustomer } from './_lib/quickbooks.js';
+import { isReadOnlyPreview } from './_lib/readonly.js';
+import { startConnect, completeConnect, getConnectionStatus, disconnect as qbDisconnect, qbFetch, qbQuery, qbGetInvoice, qbGetEstimate, qbGetInvoicesForCustomer, qbGetPaymentsForCustomer } from './_lib/quickbooks.js';
 
 // QuickBooks connection actions (qb-status/qb-connect/qb-disconnect) and the
 // OAuth callback (?qbcallback=1) live in this file rather than their own
@@ -789,6 +790,26 @@ export default async function handler(req, res) {
     if (!auth.isSuperAdmin) return res.status(403).json({ error: 'Super admin required' });
     try {
       return res.status(200).json(await getConnectionStatus());
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  }
+  // TEMPORARY, read-only, preview only: SELECT queries on purchase records, to see
+  // whether vendor bills and purchase orders carry part numbers before building a
+  // part lookup on them. 404 unless READ_ONLY_PREVIEW=1, so it never runs on the
+  // live site even if this branch merges. Remove once that question is answered.
+  if (req.method === 'GET' && action === 'qb-query') {
+    if (!isReadOnlyPreview()) return res.status(404).json({ error: 'Not found' });
+    if (!auth.isSuperAdmin) return res.status(403).json({ error: 'Super admin required' });
+    const sql = String(req.query?.q ?? '').trim();
+    const ENTITIES = ['Bill', 'Purchase', 'PurchaseOrder', 'Vendor', 'Item'];
+    const m = /^select\s.+?\sfrom\s+([a-z]+)\b/is.exec(sql);
+    if (!m || sql.includes(';') || !ENTITIES.includes(m[1])) return res.status(400).json({ error: 'Only SELECT on allowlisted entities' });
+    try {
+      const r = await qbFetch(`/query?query=${encodeURIComponent(sql)}&minorversion=65`);
+      if (!r.ok) return res.status(r.status).json({ error: `QuickBooks query ${r.status}: ${await r.text()}` });
+      const data = await r.json();
+      return res.status(200).json(data?.QueryResponse ?? {});
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }

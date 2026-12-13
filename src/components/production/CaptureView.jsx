@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { uploadTo } from './vendorLib.js';
 import { captureCall } from './captureLib.js';
+// Pure helpers shared with the server's reader (no imports, no Node APIs).
+import { splitPart, guessVendor, vendorKey } from '../../../api/_lib/ocr/rules.js';
 
 // Parts list capture (db/production/013). Mike photographs a handwritten parts list on his phone; the photo is
 // shrunk here, uploaded straight to storage, and read on the server (api/_lib/productionCapture.js, PaddleOCR models,
@@ -39,6 +41,56 @@ const btn = { padding: '8px 14px', border: '1px solid #e5e7eb', borderRadius: '8
 const input = { padding: '8px', border: '1px solid #d1d5db', borderRadius: '6px', fontSize: '16px', boxSizing: 'border-box', minHeight: '40px' };
 const when = (iso) => (iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 
+const compactNum = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+// "Add as new part" on a line with no catalog match: Mike confirms the vendor, part number and description, and the
+// part joins the vendor catalog (productionCapture.js capture-add-part), so later lists match it on their own.
+function AddPartForm({ text, vendors, onAdded, onCancel }) {
+  const start = useMemo(() => {
+    const { itemNumber, name } = splitPart(text);
+    const guess = guessVendor(itemNumber);
+    const known = guess && vendors.find((v) => vendorKey(v.name).startsWith(vendorKey(guess)) || vendorKey(guess).startsWith(vendorKey(v.name)));
+    return { itemNumber: itemNumber ?? '', name, vendorId: known?.id ?? (guess ? 'new' : ''), newVendor: known ? '' : (guess ?? '') };
+  }, [text, vendors]);
+  const [f, setF] = useState(start);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const set = (patch) => setF((x) => ({ ...x, ...patch }));
+  const ready = !busy && ((f.vendorId && f.vendorId !== 'new') || (f.vendorId === 'new' && f.newVendor.trim())) && (f.itemNumber.trim() || f.name.trim());
+
+  async function add() {
+    setBusy(true); setErr('');
+    try {
+      const body = { itemNumber: f.itemNumber, name: f.name, ...(f.vendorId === 'new' ? { vendorName: f.newVendor } : { vendorId: f.vendorId }) };
+      const { part } = await captureCall('capture-add-part', { body });
+      onAdded(part);
+    } catch (ex) { setErr(ex.message); setBusy(false); }
+  }
+
+  const label = { display: 'block', fontSize: '12px', fontWeight: '600', color: '#374151', margin: '6px 0 2px' };
+  return (
+    <div style={{ borderTop: '1px dashed #e5e7eb', marginTop: '8px', paddingTop: '6px' }}>
+      <label style={label}>Vendor</label>
+      <select value={f.vendorId} onChange={(e) => set({ vendorId: e.target.value })} style={{ ...input, width: '100%' }}>
+        <option value="">Pick the vendor…</option>
+        {vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+        <option value="new">New vendor…</option>
+      </select>
+      {f.vendorId === 'new' && <input value={f.newVendor} onChange={(e) => set({ newVendor: e.target.value })} placeholder="Vendor name" aria-label="New vendor name" style={{ ...input, width: '100%', marginTop: '6px' }} />}
+      <label style={label}>Part number</label>
+      <input value={f.itemNumber} onChange={(e) => set({ itemNumber: e.target.value })} placeholder="None" style={{ ...input, width: '100%' }} />
+      <label style={label}>Description</label>
+      <input value={f.name} onChange={(e) => set({ name: e.target.value })} style={{ ...input, width: '100%' }} />
+      {err && <div style={{ color: '#b91c1c', fontSize: '13px', marginTop: '6px' }}>{err}</div>}
+      <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
+        <button type="button" disabled={!ready} onClick={add} style={{ ...btn, flex: 1, background: ready ? '#78350f' : '#d1d5db', color: '#fff', border: 0 }}>{busy ? 'Adding…' : 'Add to catalog'}</button>
+        <button type="button" onClick={onCancel} style={{ ...btn, flex: 1 }}>Cancel</button>
+      </div>
+      <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '4px' }}>Fix the number and description if the reading is off. Later lists with this number match it on their own.</div>
+    </div>
+  );
+}
+
 // jobs: [{ id, jobRef, name, recent? }]. With a recent flag (capture-jobs) the order is kept and grouped.
 export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back to jobs', background = false }) {
   const [stage, setStage] = useState('home'); // home | working | review
@@ -54,6 +106,8 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
   const [reading, setReading] = useState(() => new Set()); // captures being read in the background on this page
   const camRef = useRef(null), libRef = useRef(null);
   const [left, setLeft] = useState([]); // lines the reader left out (not parts); Mike can put one back
+  const [adding, setAdding] = useState(null); // key of the line whose "Add as new part" form is open
+  const [vendors, setVendors] = useState(null);
 
   const grouped = jobs.some((j) => 'recent' in j);
   const jobOptions = useMemo(() => (grouped ? jobs : [...jobs].sort((a, b) => String(b.jobRef).localeCompare(String(a.jobRef), undefined, { numeric: true }))), [jobs, grouped]);
@@ -65,7 +119,7 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
   useEffect(() => { loadOpen(); }, []);
 
   function showReview(c, photoUrl) {
-    setCap(c); setRows(toRows(c.lines)); setLeft((c.ignored ?? []).map((x) => ({ ...x, key: ++keySeq }))); setJobRef(c.jobRef ?? c.suggestedJobRef ?? '');
+    setCap(c); setAdding(null); setRows(toRows(c.lines)); setLeft((c.ignored ?? []).map((x) => ({ ...x, key: ++keySeq }))); setJobRef(c.jobRef ?? c.suggestedJobRef ?? '');
     if (photoUrl) setPhoto(photoUrl);
     setStage('review');
   }
@@ -118,6 +172,23 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
     try { await captureCall('capture-discard', { body: { id } }); } catch (ex) { setErr(ex.message); }
     if (cap?.id === id) { setCap(null); setStage('home'); }
     loadOpen();
+  }
+
+  async function openAdd(key) {
+    setErr('');
+    if (!vendors) {
+      try { setVendors((await captureCall('capture-vendors')).vendors); } catch (ex) { setErr(ex.message); return; }
+    }
+    setAdding(key);
+  }
+
+  // The new part matches its own line, and any other unmatched line on this list with the same part number.
+  function partAdded(key, part) {
+    const match = { id: part.id, itemNumber: part.itemNumber, name: part.name, vendor: part.vendor, how: 'manual' };
+    const num = compactNum(part.itemNumber);
+    setRows((rs) => rs.map((r) => (r.key === key || (!r.match && num.length >= 3 && compactNum(r.text).includes(num)) ? { ...r, match } : r)));
+    if (part.vendor && !vendors?.some((v) => v.name === part.vendor)) setVendors(null); // reload next time: a vendor was added
+    setAdding(null);
   }
 
   const setRow = (key, patch) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
@@ -191,8 +262,9 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
                 {r.likely && <span style={{ color: '#b45309' }}>Quantity likely, check it</span>}
                 {r.match
                   ? <span style={{ color: '#166534' }}>Catalog: {[r.match.vendor, r.match.itemNumber, r.match.name].filter(Boolean).join(' · ')} <button type="button" onClick={() => setRow(r.key, { match: null })} style={{ border: 0, background: 'none', color: '#6b7280', cursor: 'pointer', fontSize: '12px' }}>(not this)</button></span>
-                  : <span style={{ color: '#b45309' }}>No catalog match</span>}
+                  : <span style={{ color: '#b45309' }}>No catalog match {adding !== r.key && <button type="button" onClick={() => openAdd(r.key)} style={{ border: 0, background: 'none', color: '#78350f', fontWeight: '600', textDecoration: 'underline', cursor: 'pointer', fontSize: '12px', padding: '4px' }}>Add as new part</button>}</span>}
               </div>
+              {adding === r.key && !r.match && vendors && <AddPartForm text={r.text} vendors={vendors} onAdded={(p) => partAdded(r.key, p)} onCancel={() => setAdding(null)} />}
             </div>
           );
         })}

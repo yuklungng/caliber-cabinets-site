@@ -2,8 +2,8 @@
 // Run: node scripts/test-production-capture.mjs
 // Add --read <photo> to also run the OCR models on one photo and print what they read (needs the models in api/_lib/ocr/models).
 import assert from 'node:assert/strict';
-import { acceptLikelyRetry, acceptRetry, findJobLine, fixPartNumbers, gapQty, jobNumberOf, junkReason, likelyQty, matchPart, parseQty } from '../api/_lib/ocr/rules.js';
-import { cleanSaveLines, orderJobsForPicker } from '../api/_lib/productionCapture.js';
+import { acceptLikelyRetry, acceptRetry, findJobLine, fixPartNumbers, gapQty, guessVendor, jobNumberOf, junkReason, likelyQty, matchPart, parseQty, splitPart, vendorKey } from '../api/_lib/ocr/rules.js';
+import { cleanNewPart, cleanSaveLines, orderJobsForPicker } from '../api/_lib/productionCapture.js';
 
 let failed = 0;
 const check = (name, fn) => {
@@ -104,6 +104,25 @@ check('look-alike letters inside number part numbers', () => {
   assert.equal(fixPartNumbers('635-128SN rails'), '635-128SN rails');
   assert.equal(fixPartNumbers('541.06.158B'), '541.06.158B'); // last character never changed
   assert.equal(fixPartNumbers('21" Salice Guides'), '21" Salice Guides');
+});
+
+check('new part from a line: number, description, vendor hint', () => {
+  assert.deepEqual(splitPart('541.06.158 Revo shelf'), { itemNumber: '541.06.158', name: 'Revo shelf' });
+  assert.deepEqual(splitPart('4wcbm-18dm-2 2 bin trash'), { itemNumber: '4WCBM-18DM-2', name: '2 bin trash' });
+  assert.deepEqual(splitPart('21" Salice Guides'), { itemNumber: null, name: '21" Salice Guides' });
+  assert.deepEqual(splitPart('2200 hinge'), { itemNumber: null, name: '2200 hinge' }); // a short bare number is not a code
+  assert.deepEqual(splitPart('  - Lazy susan '), { itemNumber: null, name: 'Lazy susan' });
+  assert.equal(guessVendor('541.32.460'), 'Häfele');
+  assert.equal(guessVendor('448-BCSC-5C'), 'Rev-A-Shelf');
+  assert.equal(guessVendor('4WCBM-15DM-1'), 'Rev-A-Shelf');
+  assert.equal(guessVendor('12345'), null);
+  assert.equal(vendorKey('Häfele'), vendorKey('hafele'));
+  assert.ok(vendorKey('Hafele America Co.').startsWith(vendorKey('Häfele')));
+  assert.deepEqual(cleanNewPart({ vendorName: ' Rev-A-Shelf ', itemNumber: '448-BCSC-5C', name: '' }),
+    { vendorId: null, vendorName: 'Rev-A-Shelf', itemNumber: '448-BCSC-5C', name: '448-BCSC-5C' });
+  assert.throws(() => cleanNewPart({ itemNumber: 'X1' }), /vendor/);
+  assert.throws(() => cleanNewPart({ vendorName: 'A', itemNumber: ' ', name: '' }), /number or a description/);
+  assert.throws(() => cleanNewPart({ vendorId: 'nope', name: 'x' }), /vendor is invalid/);
 });
 
 check('job line: first line, or a later "#NNNN" line with what is above it left out', () => {

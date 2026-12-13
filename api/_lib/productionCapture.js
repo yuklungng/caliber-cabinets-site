@@ -17,15 +17,19 @@
  *   GET  capture-get      ?id=                    one capture with a signed photo link
  *   POST capture-save     { id, jobRef, lines }   write the lines to the job (once)
  *   POST capture-discard  { id }                  soft-delete the capture and delete its photo
+ *   GET  capture-vendors                          vendors, for "Add as new part"
+ *   POST capture-add-part { vendorId | vendorName, itemNumber, name }
+ *                                                 add a part Mike confirmed from a line that had no catalog match
+ *                                                 (source 'manual', active); a new vendor name adds the vendor too
  */
-import { matchPart } from './ocr/rules.js';
+import { matchPart, vendorKey } from './ocr/rules.js';
 
 export const PHOTO_BUCKET = 'dev-order-photos';
 const LINK_SECONDS = 3600;
 const MAX_LINES = 200;
 const MAX_TEXT = 300;
 const MATCH_HOW = new Set(['item_number', 'name', 'manual']);
-const ACTIONS = new Set(['captures', 'capture-jobs', 'capture-start', 'capture-read', 'capture-get', 'capture-save', 'capture-discard']);
+const ACTIONS = new Set(['captures', 'capture-jobs', 'capture-start', 'capture-read', 'capture-get', 'capture-save', 'capture-discard', 'capture-vendors', 'capture-add-part']);
 export const isCaptureAction = (action) => ACTIONS.has(action);
 const isId = (v) => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v);
 const must = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
@@ -112,6 +116,19 @@ export function cleanSaveLines(lines) {
     const how = partId ? (MATCH_HOW.has(l?.how) ? l.how : 'manual') : null;
     return { qty, text, raw: String(l?.raw ?? '').slice(0, MAX_TEXT), partId, how };
   });
+}
+
+/** Checks a part Mike adds from a captured line. Returns { vendorId, vendorName, itemNumber, name } or throws. */
+export function cleanNewPart(b) {
+  const one = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const vendorId = b?.vendorId ?? null;
+  if (vendorId !== null && !isId(vendorId)) throw new Error('The vendor is invalid');
+  const vendorName = one(b?.vendorName, 80);
+  if (!vendorId && !vendorName) throw new Error('Pick the vendor or type a new vendor name');
+  const itemNumber = one(b?.itemNumber, 60) || null;
+  const name = one(b?.name, 200) || itemNumber;
+  if (!name) throw new Error('Give the part a number or a description');
+  return { vendorId, vendorName, itemNumber, name };
 }
 
 export async function handleCapture(req, res, auth, { tbl, tableMode }) {
@@ -235,6 +252,38 @@ export async function handleCapture(req, res, auth, { tbl, tableMode }) {
       must(await supabase.from(t).update({ status: 'discarded', removed_at: now }).eq('id', cap.id));
       await supabase.storage.from(PHOTO_BUCKET).remove([cap.photo_path]); // a photo left behind is harmless
       return res.status(200).json({ discarded: cap.id });
+    }
+
+    if (action === 'capture-vendors' && req.method === 'GET') {
+      const vendors = must(await supabase.from(tbl('vendors')).select('id, name').is('removed_at', null).order('name'));
+      return res.status(200).json({ vendors });
+    }
+
+    if (action === 'capture-add-part' && isPost) {
+      let part;
+      try { part = cleanNewPart(body); } catch (e) { return res.status(400).json({ error: e.message }); }
+      let vendor;
+      if (part.vendorId) {
+        vendor = must(await supabase.from(tbl('vendors')).select('id, name').eq('id', part.vendorId).is('removed_at', null).maybeSingle());
+        if (!vendor) return res.status(400).json({ error: 'That vendor no longer exists' });
+      } else {
+        const all = must(await supabase.from(tbl('vendors')).select('id, name').is('removed_at', null));
+        vendor = all.find((v) => vendorKey(v.name) === vendorKey(part.vendorName));
+        if (!vendor) vendor = must(await supabase.from(tbl('vendors')).insert({ name: part.vendorName, created_by: who }).select('id, name').single());
+      }
+      // The same number (or, with no number, the same name) from this vendor already in the catalog: use that part.
+      const live = must(await supabase.from(tbl('vendor_parts')).select('id, item_number, name, status').eq('vendor_id', vendor.id)
+        .is('removed_at', null).neq('status', 'rejected'));
+      const key = (p) => String(p.item_number ?? p.itemNumber ?? `~${p.name}`).toLowerCase();
+      let row = live.find((p) => key(p) === key(part));
+      const existed = Boolean(row);
+      if (!row) {
+        row = must(await supabase.from(tbl('vendor_parts')).insert({
+          vendor_id: vendor.id, kind: 'hardware', item_number: part.itemNumber, name: part.name, status: 'active', source: 'manual',
+          created_by: who, created_at: now, reviewed_by: who, reviewed_at: now,
+        }).select('id, item_number, name, status').single());
+      }
+      return res.status(200).json({ part: { id: row.id, itemNumber: row.item_number, name: row.name, vendor: vendor.name, existed } });
     }
 
     return res.status(400).json({ error: 'Unknown capture action' });

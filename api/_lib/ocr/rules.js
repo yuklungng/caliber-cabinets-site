@@ -195,3 +195,35 @@ export function matchPart(text, parts) {
   const top = byName.filter((p) => tokens(p.name).length === most);
   return top.length === 1 ? { partId: top[0].id, how: 'name' } : null;
 }
+
+// ---- Adding a part from a captured line ----
+
+/**
+ * Splits a line into a part number and a description, for "Add as new part". The part number is the first word
+ * when it has a digit, is 4+ characters, and looks like a code (digits with . or -, or letters and digits mixed):
+ * "541.06.158 Rev shelf" -> { itemNumber: '541.06.158', name: 'Rev shelf' }. Otherwise there is no number and the
+ * whole line is the name. Words with no letters or digits are dropped.
+ */
+export function splitPart(text) {
+  const words = String(text ?? '').replace(/\s+/g, ' ').trim().split(' ').filter((w) => /[a-z0-9]/i.test(w));
+  const first = words[0] ?? '';
+  const code = first.length >= 4 && /\d/.test(first) && (/[.-]/.test(first) || /[a-z]/i.test(first) || /^\d{5,}$/.test(first));
+  if (!code) return { itemNumber: null, name: words.join(' ') };
+  return { itemNumber: first.replace(/[.,;:]+$/, '').toUpperCase(), name: words.slice(1).join(' ') };
+}
+
+// Part-number shapes of vendors whose catalogs are not in the portal yet. Only a hint: Mike confirms the vendor.
+const VENDOR_PATTERNS = [
+  ['Häfele', /^\d{3}\.\d{2}\.\d{3}$/],
+  ['Rev-A-Shelf', /^(4WC|5WB|5LB|4VLW|4SBSU|448-|447-|445-|443-|432-|LD-|5349)/i],
+];
+
+/** A likely vendor name for a part number, or null. */
+export function guessVendor(itemNumber) {
+  const n = String(itemNumber ?? '').trim();
+  if (!n) return null;
+  return VENDOR_PATTERNS.find(([, re]) => re.test(n))?.[0] ?? null;
+}
+
+/** Vendor names compared without case, accents, spaces or punctuation ("Hafele America Co." ~ "Häfele"). */
+export const vendorKey = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');

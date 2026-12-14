@@ -62,6 +62,7 @@ check('Accuride slides match by model, length and push to open, only when no Gra
   assert.deepEqual(matchPart('24" 3832 Accurnde', acc), { partId: 's24', how: 'guide' });
   assert.equal(matchPart('14" Accuride Guides', acc), null); // no model: flagged
   assert.equal(guideKey('22 3832 Acturide quides (stock 3pr)'), 'accuride3832|22|std');
+  assert.equal(guideKey('21" Huy Dufy Grass Guides'), 'grass|21|hd');
   assert.equal(guideKey('21" Huy Duty Grass Guides 1018" 3832 Aceunde'), 'grass|21|hd');
 });
 

@@ -256,7 +256,7 @@ export function guideKey(text) {
   const before = nums.filter(({ i }) => i < at).pop();
   const len = (marked ?? before)?.w;
   if (!len) return null;
-  const heavy = /\b(h[uv]y|heavy|hvy|hd)\b/.test(norm(text)) && /\b(duty|puty|dty)\b|\bhd\b/.test(norm(text));
+  const heavy = /\b(h[uv]y|heavy|hvy|hd)\b/.test(norm(text)) && /\b(duty|puty|dty|du[a-z]y)\b|\bhd\b/.test(norm(text));
   return `${brand}|${len}|${heavy ? 'hd' : 'std'}`;
 }
 

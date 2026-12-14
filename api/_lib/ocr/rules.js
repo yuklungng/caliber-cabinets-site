@@ -189,6 +189,10 @@ export function matchPart(text, parts) {
     if (top.length === 1) return { partId: top[0].id, how: 'item_number' };
     return null;
   }
+  // A maker's own model code from the part's details ("Model: 1514-238W", Docking Drawer parts sold under Häfele numbers).
+  const byModel = parts.filter((p) => modelCodes(p.options).some((m) => line.includes(m)));
+  if (byModel.length === 1) return { partId: byModel[0].id, how: 'model' };
+  if (byModel.length > 1) return null;
   // Drawer guides are written by length and brand only ("21" Grass guides", "18 Salice gudes heavy duty").
   const g = guideKey(text);
   if (g) {
@@ -202,6 +206,16 @@ export function matchPart(text, parts) {
   const most = Math.max(...byName.map((p) => tokens(p.name).length));
   const top = byName.filter((p) => tokens(p.name).length === most);
   return top.length === 1 ? { partId: top[0].id, how: 'name' } : null;
+}
+
+/** Model codes in a part's details ("Model: 1514-110B"), compacted. Only codes shaped like 1514-110B or 0290-6120B67:
+ *  a plain "Model: 60" would match far too many lines. */
+export function modelCodes(options) {
+  const out = [];
+  for (const m of String(options ?? '').matchAll(/^model:\s*(.+)$/gim)) {
+    for (const code of m[1].split(/[,;/]/)) if (/\d{3,}\s*-\s*\d{2,}/.test(code)) out.push(compact(code));
+  }
+  return out.filter((c) => c.length >= 6);
 }
 
 // Brand words as Mike writes them, misspellings included: Grass (Geass, Gorass, Greass, arass), Salice (Salxe, Selice).

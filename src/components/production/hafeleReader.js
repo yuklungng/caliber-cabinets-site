@@ -80,6 +80,13 @@ const isCaps = (s) => /[A-Z]/.test(s) && s === s.toUpperCase();
 const joinHeader = (parts) => parts.reduce((s, p) => (!s ? p : /[/-]$/.test(s) ? s + p : `${s} ${p}`), '');
 const NO_LABEL = /^(item\s*no\.?|art\.?\s*no\.?|item)$/i;
 // Columns that describe the part but would only clutter its name.
+// A product name, not a sentence, a size or a run-on fragment: starts with a capital, short, at most one comma,
+// no full stop at the end ("Docking Drawer Blade 15 Amp Series", not "Airbnb properties, senior care, etc." or "(31/32")").
+const titleLike = (t) => !!t && /^[A-Z]/.test(t) && t.length <= 60 && !/[.:]$/.test(t) && (t.match(/,/g) ?? []).length <= 1 && /[A-Za-z]{3}/.test(t);
+// Column headers and notes that sit above a table but never name the product.
+const COLUMN_WORD = /^(notes?|colou?r|finish|material|model|version|cabinet\b.*|upper face|lower face|w x d.*|width|height|depth|[WHD])$/i;
+// Badges printed in large type next to products ("UL Listed").
+const BADGE = /^(ul\s*)?listed$|^new$/i;
 const NOT_IN_NAME = /capacity|weight|load|packing|pack(ed)?\b|qty|quantity|pcs|\bunit\b/i;
 
 /**
@@ -100,7 +107,9 @@ export function hafelePageParts(words, boxes, width, height, carry = {}) {
   const section = lines.filter((l) => l.top < 45 && l.size >= 8.5 && !isItem(l)).map((l) => l.text).find((t) => /[A-Za-z]{3}/.test(t)) ?? carry.section ?? null;
   // Family titles: large type below the running head. The largest on the page names its products.
   // A long line in large type is a tagline ("Slides to optimize your storage space"), not a name.
-  const titles = lines.filter((l) => l.top >= 45 && l.size >= 9.5 && /[A-Za-z]/.test(l.text) && !l.item && l.text.split(' ').length <= 4);
+  // The section is also printed down the page edge; it is not a family.
+  const titles = lines.filter((l) => l.top >= 45 && l.size >= 9.5 && /[A-Za-z]/.test(l.text) && !l.item && l.text.split(' ').length <= 4
+    && !BADGE.test(l.text) && l.text.toLowerCase() !== (section ?? '').toLowerCase());
   const big = titles.filter((l) => l.size >= 14).sort((a, b) => a.top - b.top);
   let family = carry.family ?? null;
 
@@ -165,6 +174,8 @@ export function hafelePageParts(words, boxes, width, height, carry = {}) {
       if (isBullet(l)) { bullets.unshift(l.text.replace(/^>\s*/, '')); continue; }
       if (l.x0 > left + 10) { if (bullets.length) bullets[0] = `${bullets[0]} ${l.text}`; else bullets.unshift(l.text); continue; } // a bullet's run-on line
       if (/^supplied with$/i.test(l.text) || /^\d/.test(l.text) || l.item || tables.some((o) => o !== t && Math.abs(o.bottom - l.top) < 3)) break;
+      if (COLUMN_WORD.test(tidy(l.text))) break; // another table's column header or a note: no heading here
+      if (!titleLike(tidy(l.text)) || BADGE.test(l.text)) continue; // a sentence or fragment: keep looking up
       heading = l;
       break;
     }
@@ -173,6 +184,11 @@ export function hafelePageParts(words, boxes, width, height, carry = {}) {
       const prev = usedHeadings.filter((h) => h.top < t.top && Math.abs(h.x0 - left) <= 25).sort((a, b) => b.top - a.top)[0];
       heading = prev?.heading ?? null;
     } else usedHeadings.push({ top: t.top, x0: left, heading });
+    if (!heading) {
+      // One product heading over the whole page (Docking Drawer pages): the nearest heading-size line above the table.
+      heading = lines.filter((l) => l.top >= 45 && l.top < headTop && l.size >= 8.8 && l.size < 9.5 && !l.item && !isBullet(l) && titleLike(tidy(l.text)) && !BADGE.test(l.text))
+        .sort((a, b) => b.top - a.top)[0] ?? null;
+    }
 
     // 6. Family: the largest title above this table (or the page's / an earlier page's).
     const fam = titles.filter((l) => l.top < (heading?.top ?? headTop)).sort((a, b) => b.size - a.size || b.top - a.top)[0];

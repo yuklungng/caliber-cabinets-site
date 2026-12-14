@@ -28,7 +28,7 @@ export const PHOTO_BUCKET = 'dev-order-photos';
 const LINK_SECONDS = 3600;
 const MAX_LINES = 200;
 const MAX_TEXT = 300;
-const MATCH_HOW = new Set(['item_number', 'name', 'guide', 'manual']);
+const MATCH_HOW = new Set(['item_number', 'model', 'name', 'guide', 'manual']);
 const ACTIONS = new Set(['captures', 'capture-jobs', 'capture-start', 'capture-read', 'capture-get', 'capture-save', 'capture-discard', 'capture-vendors', 'capture-add-part']);
 export const isCaptureAction = (action) => ACTIONS.has(action);
 const isId = (v) => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v);
@@ -39,11 +39,11 @@ async function client() {
   return createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
 }
 
-/** Active vendor catalog parts, for matching: [{ id, item_number, name, vendor_id }] and a lookup with vendor names. */
+/** Active vendor catalog parts, for matching: [{ id, item_number, name, options, vendor_id }] and a lookup with vendor names. */
 async function catalog(supabase, tbl) {
   const parts = [];
   for (let from = 0; ; from += 1000) {
-    const data = must(await supabase.from(tbl('vendor_parts')).select('id, item_number, name, vendor_id')
+    const data = must(await supabase.from(tbl('vendor_parts')).select('id, item_number, name, options, vendor_id')
       .is('removed_at', null).neq('status', 'rejected').range(from, from + 999));
     parts.push(...data);
     if (data.length < 1000) break;

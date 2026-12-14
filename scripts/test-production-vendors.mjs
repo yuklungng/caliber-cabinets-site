@@ -224,6 +224,27 @@ check('Häfele reader: a starred item number (footnote) is read without the star
   assert.match(p.options, /Marked \* in the catalog/);
 });
 
+// Laid out like the Docking Drawer pages (Furniture & Cabinetry Hardware p. 388): one product heading under the running
+// head, the section repeated down the page edge, two tables side by side, and a sales sentence that is not a name.
+check('Häfele reader: page-wide product heading, not the section or a sentence', () => {
+  const t = (text, x0, top, size = 8, w = text.length * 4) => ({ text, x0, x1: x0 + w, top, size });
+  const words = [
+    t('Office Organization', 54, 16, 13, 107), t('Power and Charging', 54, 30, 13, 128),
+    t('Docking Drawer Blade 15 Amp Series', 59, 67, 9, 165),
+    t('Airbnb properties, senior care facilities, teen bathrooms, etc.', 59, 250, 8, 240),
+    t('> With 2 x USB-C ports', 59, 264), t('> With 2 x 15A AC outlets', 315, 264),
+    t('Finish', 315, 298, 8, 23), t('Model', 455, 298, 8, 24), t('Item No.', 509, 298, 8, 33),
+    t('black', 315, 310, 8, 18), t('1514-110B', 455, 310, 8, 39), t('822.53.359', 509, 310, 8, 40),
+    t('Finish', 59, 316, 8, 23), t('Model', 198, 316, 8, 24), t('Item No.', 252, 316, 8, 33),
+    t('black', 59, 328, 8, 18), t('1514-180B', 198, 328, 8, 39), t('822.53.473', 252, 328, 8, 40),
+    t('Office Organization', 44, 337, 13, 107),
+  ];
+  const r = hafelePageParts(words, [], 612, 783);
+  const names = Object.fromEntries(r.blocks.flatMap((b) => b.parts).map((p) => [p.itemNumber, p.name]));
+  assert.equal(names['822.53.359'], 'Docking Drawer Blade 15 Amp Series – black, 1514-110B');
+  assert.equal(names['822.53.473'], 'Docking Drawer Blade 15 Amp Series – black, 1514-180B');
+});
+
 check('Häfele reader: the index at the back (dot leaders and page numbers) is skipped', () => {
   const t = (text, x0, top) => ({ text, x0, x1: x0 + text.length * 4, top, size: 8 });
   const words = [];

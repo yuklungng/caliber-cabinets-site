@@ -2,7 +2,7 @@
 // Run: node scripts/test-production-capture.mjs
 // Add --read <photo> to also run the OCR models on one photo and print what they read (needs the models in api/_lib/ocr/models).
 import assert from 'node:assert/strict';
-import { acceptLikelyRetry, acceptRetry, findJobLine, fixPartNumbers, gapQty, guessVendor, guideKey, jobNumberOf, junkReason, likelyQty, matchPart, parseQty, splitPart, vendorKey } from '../api/_lib/ocr/rules.js';
+import { acceptLikelyRetry, acceptRetry, findJobLine, fixPartNumbers, gapQty, guessVendor, guideKey, jobNumberOf, modelCodes, junkReason, likelyQty, matchPart, parseQty, splitPart, vendorKey } from '../api/_lib/ocr/rules.js';
 import { cleanNewPart, cleanSaveLines, orderJobsForPicker } from '../api/_lib/productionCapture.js';
 
 let failed = 0;
@@ -50,6 +50,19 @@ const parts = [
   { id: 'd', item_number: null, name: 'Grass Guides 24"', vendor_id: 'v' },
   { id: 'e', item_number: 'AB', name: 'Hinge', vendor_id: 'v' },
 ];
+
+check('catalog match by a maker\'s model code in the part details', () => {
+  const dd = [
+    { id: 'm1', item_number: '822.53.477', name: 'AC outlets – white, 1514-238W', options: 'Finish: white\nModel: 1514-238W', vendor_id: 'h' },
+    { id: 'm2', item_number: '822.53.476', name: 'AC outlets – black, 1514-238B', options: 'Finish: black\nModel: 1514-238B', vendor_id: 'h' },
+    { id: 'm3', item_number: '541.32.460', name: 'Shelf Sets – 60', options: 'Model: 60', vendor_id: 'h' },
+  ];
+  assert.deepEqual(modelCodes('Finish: white\nModel: 1514-238W'), ['1514238w']);
+  assert.deepEqual(modelCodes('Model: 60'), []); // too short to trust
+  assert.deepEqual(matchPart('1) 1514-238W Docket Drawer', dd), { partId: 'm1', how: 'model' });
+  assert.deepEqual(matchPart('822.53.476 drawer outlet', dd), { partId: 'm2', how: 'item_number' });
+  assert.equal(matchPart('60 lazy susan', dd), null);
+});
 
 check('catalog match: item number first, then all name words, single winner only', () => {
   assert.deepEqual(matchPart('4WCT-3 CUTLERY TRAYS', parts), { partId: 'a', how: 'item_number' });

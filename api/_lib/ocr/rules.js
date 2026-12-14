@@ -230,6 +230,17 @@ const GUIDE_WORD = /^[gq][a-z]{2,7}$/; // guides, goides, gudes, gordes, quides,
  * guide word up to 3 words away (Salice alone is enough), and a length written before them or with an inch mark.
  * Null for anything else.
  */
+// Accuride slides are written by length and model ("18" 3832 Accuride guides", "24" 3832 PUSH TO OPEN GUIDE").
+function accurideKey(words, text) {
+  const acc = words.findIndex((w) => /^383[24]$/.test(w));
+  if (acc < 0) return null;
+  const nums = words.map((w, i) => ({ w, i })).filter(({ w, i }) => i !== acc && /^\d{1,2}$/.test(w) && +w >= 8 && +w <= 30);
+  const len = (nums.find(({ i }) => words[i + 1] === '"') ?? nums.filter(({ i }) => i < acc).pop())?.w;
+  if (!len) return null;
+  const push = /\b(push|touch)\b/.test(norm(text));
+  return `accuride${words[acc]}|${len}|${push ? 'push' : 'std'}`;
+}
+
 export function guideKey(text) {
   const words = norm(text).replace(/(\d)\s*("|''|in\b|n\b)/g, '$1 " ').split(/[^a-z0-9"]+/).filter(Boolean);
   let brand = null;
@@ -239,7 +250,7 @@ export function guideKey(text) {
     const near = words.slice(Math.max(0, i - 3), i + 4).some((w, k) => k !== Math.min(3, i) && GUIDE_WORD.test(w) && !/^(grass|glass)$/.test(w));
     if (b && (near || b[0] === 'salice')) { brand = b[0]; at = i; break; }
   }
-  if (!brand) return null;
+  if (!brand) return accurideKey(words, text);
   const nums = words.map((w, i) => ({ w, i })).filter(({ w }) => /^\d{1,2}$/.test(w) && +w >= 8 && +w <= 30);
   const marked = nums.find(({ i }) => words[i + 1] === '"');
   const before = nums.filter(({ i }) => i < at).pop();

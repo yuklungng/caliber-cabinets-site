@@ -51,6 +51,20 @@ const parts = [
   { id: 'e', item_number: 'AB', name: 'Hinge', vendor_id: 'v' },
 ];
 
+check('Accuride slides match by model, length and push to open, only when no Grass or Salice brand is on the line', () => {
+  const acc = [
+    { id: 's18', item_number: null, name: '18" Accuride 3832 slides', vendor_id: 'a' },
+    { id: 's24', item_number: null, name: '24" Accuride 3832 slides', vendor_id: 'a' },
+    { id: 'p24', item_number: null, name: '24" Accuride 3832 slides, push to open', vendor_id: 'a' },
+  ];
+  assert.deepEqual(matchPart('18" 3832 Accunde guides', acc), { partId: 's18', how: 'guide' });
+  assert.deepEqual(matchPart('24" 3832 PUSH TO OPEN GUIDE', acc), { partId: 'p24', how: 'guide' });
+  assert.deepEqual(matchPart('24" 3832 Accurnde', acc), { partId: 's24', how: 'guide' });
+  assert.equal(matchPart('14" Accuride Guides', acc), null); // no model: flagged
+  assert.equal(guideKey('22 3832 Acturide quides (stock 3pr)'), 'accuride3832|22|std');
+  assert.equal(guideKey('21" Huy Duty Grass Guides 1018" 3832 Aceunde'), 'grass|21|hd');
+});
+
 check('catalog match by a maker\'s model code in the part details', () => {
   const dd = [
     { id: 'm1', item_number: '822.53.477', name: 'AC outlets – white, 1514-238W', options: 'Finish: white\nModel: 1514-238W', vendor_id: 'h' },

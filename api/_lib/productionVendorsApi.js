@@ -411,14 +411,15 @@ export async function handleVendors(req, res, auth, { tbl, tableMode }) {
 
     // Parts read from a catalog by the extraction script. POST { fileId, parts: [...] } (max 200 per call).
     // New parts go straight into use, not checked yet. A part already listed for this vendor (same item number or name) gets the new page,
-    // picture and catalog but keeps its status; a rejected one stays rejected.
+    // picture and catalog but keeps its status; a rejected one stays rejected. A part read from a catalog that nobody has edited also
+    // takes the new reading's name, description, details and category, so a better reader improves it on the next read.
     if (action === 'vendor-catalog-parts' && isPost) {
       if (!isId(body.fileId)) return res.status(400).json({ error: 'fileId is required' });
       const f = must(await supabase.from(t.files).select('id, vendor_id, kind').eq('id', body.fileId).is('removed_at', null).maybeSingle());
       if (!f || f.kind !== 'catalog') return res.status(404).json({ error: 'Catalog not found' });
       let incoming;
       try { incoming = cleanCatalogParts(body.parts, `${f.vendor_id}/${f.id}/img`); } catch (e) { return res.status(400).json({ error: e.message }); }
-      const existing = await readAll(supabase, t.parts, 'id, item_number, name, status', (q) => q.eq('vendor_id', f.vendor_id).is('removed_at', null));
+      const existing = await readAll(supabase, t.parts, 'id, item_number, name, status, source, edited_at', (q) => q.eq('vendor_id', f.vendor_id).is('removed_at', null));
       const live = new Map(existing.filter((p) => p.status !== 'rejected').map((p) => [partKey(p), p]));
       const rejected = new Set(existing.filter((p) => p.status === 'rejected').map(partKey));
       const out = { added: 0, updated: 0, skippedRejected: 0, duplicates: 0 };
@@ -430,7 +431,9 @@ export async function handleVendors(req, res, auth, { tbl, tableMode }) {
         seen.add(key);
         const hit = live.get(key);
         if (hit) {
-          must(await supabase.from(t.parts).update({ file_id: f.id, page: p.page, ...(p.image_path ? { image_path: p.image_path } : {}) }).eq('id', hit.id));
+          const reread = hit.source === 'catalog' && !hit.edited_at
+            ? { name: p.name, description: p.description ?? null, options: p.options ?? null, ...(p.category ? { category: p.category } : {}) } : {};
+          must(await supabase.from(t.parts).update({ file_id: f.id, page: p.page, ...(p.image_path ? { image_path: p.image_path } : {}), ...reread }).eq('id', hit.id));
           out.updated++;
         } else if (rejected.has(key)) {
           out.skippedRejected++;

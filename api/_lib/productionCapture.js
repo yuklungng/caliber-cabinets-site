@@ -29,7 +29,7 @@ const LINK_SECONDS = 3600;
 const MAX_LINES = 200;
 const MAX_TEXT = 300;
 const MATCH_HOW = new Set(['item_number', 'model', 'name', 'guide', 'manual']);
-const ACTIONS = new Set(['captures', 'capture-jobs', 'capture-start', 'capture-read', 'capture-get', 'capture-save', 'capture-discard', 'capture-vendors', 'capture-add-part']);
+const ACTIONS = new Set(['captures', 'capture-jobs', 'capture-start', 'capture-read', 'capture-get', 'capture-save', 'capture-discard', 'capture-vendors', 'capture-add-part', 'capture-relink']);
 export const isCaptureAction = (action) => ACTIONS.has(action);
 const isId = (v) => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v);
 const must = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
@@ -242,6 +242,51 @@ export async function handleCapture(req, res, auth, { tbl, tableMode }) {
         throw new Error(error.message);
       }
       return res.status(200).json({ saved: { id: body.id, jobRef, lines: lines.length } });
+    }
+
+    // One-off: match saved hardware lines that have no catalog part yet (the sheet's old lines, and captures saved
+    // before a vendor's parts were added). POST { commit }: without commit, counts and examples only. Lines a person
+    // matched or unmatched by hand ('manual') are left alone.
+    if (action === 'capture-relink' && isPost) {
+      const rows = [];
+      for (let from = 0; ; from += 1000) {
+        const data = must(await supabase.from(tbl('hardware_parts')).select('id, part_name, match_how')
+          .is('removed_at', null).is('vendor_part_id', null).range(from, from + 999));
+        rows.push(...data);
+        if (data.length < 1000) break;
+      }
+      const { parts, byId } = await catalog(supabase, tbl);
+      const found = [];
+      for (const r of rows) {
+        if (r.match_how === 'manual' || !r.part_name) continue;
+        const m = matchPart(r.part_name, parts);
+        if (m) found.push({ id: r.id, text: r.part_name, partId: m.partId, how: m.how });
+      }
+      const byHow = {}; const byVendor = {};
+      for (const f of found) {
+        byHow[f.how] = (byHow[f.how] ?? 0) + 1;
+        const v = byId.get(f.partId)?.vendor ?? '?';
+        byVendor[v] = (byVendor[v] ?? 0) + 1;
+      }
+      let written = 0;
+      if (body.commit === true) {
+        const groups = new Map();
+        for (const f of found) {
+          const k = `${f.partId}|${f.how}`;
+          if (!groups.has(k)) groups.set(k, []);
+          groups.get(k).push(f.id);
+        }
+        for (const [k, ids] of groups) {
+          const [partId, how] = k.split('|');
+          for (let i = 0; i < ids.length; i += 200) {
+            const done = must(await supabase.from(tbl('hardware_parts')).update({ vendor_part_id: partId, match_how: how })
+              .in('id', ids.slice(i, i + 200)).is('vendor_part_id', null).select('id'));
+            written += done.length;
+          }
+        }
+      }
+      const examples = found.slice(0, 400).map((f) => ({ text: f.text, how: f.how, part: byId.get(f.partId) ?? null }));
+      return res.status(200).json({ unlinked: rows.length, matched: found.length, byHow, byVendor, written, examples });
     }
 
     if (action === 'capture-discard' && isPost) {

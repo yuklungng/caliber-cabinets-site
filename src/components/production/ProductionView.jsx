@@ -169,11 +169,7 @@ function PartsList({ order, onChange }) {
   return (
     <div>
       {order.parts.map((p, j) => (editing === p.id ? <div key={p.id ?? j}>{form}</div> : (
-        <div
-          key={p.id ?? j}
-          onClick={editable && editing === null ? () => start(p) : undefined}
-          style={{ display: 'flex', gap: '8px', padding: '2px 0', cursor: editable ? 'pointer' : 'default' }}
-        >
+        <div key={p.id ?? j} style={{ display: 'flex', gap: '8px', padding: '2px 0', alignItems: 'flex-start' }}>
           <span style={{ minWidth: '28px', textAlign: 'right', fontWeight: '600', color: p.qty === null ? '#9ca3af' : '#374151' }}>{p.qty ?? '–'}</span>
           <span>
             {p.name}
@@ -182,6 +178,12 @@ function PartsList({ order, onChange }) {
             {qtyToCheck(p) && <CheckQty />}
             <CatalogLink catalog={p.catalog} />
           </span>
+          {editable && editing === null && (
+            <button type="button" onClick={() => start(p)} aria-label={`Edit ${p.name}`} title="Edit this part"
+              style={{ marginLeft: 'auto', flexShrink: 0, border: '1px solid #e5e7eb', background: '#fff', borderRadius: '6px', color: '#6b7280', cursor: 'pointer', fontSize: '13px', lineHeight: 1, padding: '5px 8px', minWidth: '32px', minHeight: '28px' }}>
+              ✎
+            </button>
+          )}
         </div>
       )))}
       {editable && editing === 'new' && form}

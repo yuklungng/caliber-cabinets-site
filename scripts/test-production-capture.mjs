@@ -2,7 +2,7 @@
 // Run: node scripts/test-production-capture.mjs
 // Add --read <photo> to also run the OCR models on one photo and print what they read (needs the models in api/_lib/ocr/models).
 import assert from 'node:assert/strict';
-import { acceptLikelyRetry, acceptRetry, findJobLine, fixPartNumbers, gapQty, guessVendor, jobNumberOf, junkReason, likelyQty, matchPart, parseQty, splitPart, vendorKey } from '../api/_lib/ocr/rules.js';
+import { acceptLikelyRetry, acceptRetry, findJobLine, fixPartNumbers, gapQty, guessVendor, guideKey, jobNumberOf, junkReason, likelyQty, matchPart, parseQty, splitPart, vendorKey } from '../api/_lib/ocr/rules.js';
 import { cleanNewPart, cleanSaveLines, orderJobsForPicker } from '../api/_lib/productionCapture.js';
 
 let failed = 0;
@@ -54,7 +54,7 @@ const parts = [
 check('catalog match: item number first, then all name words, single winner only', () => {
   assert.deepEqual(matchPart('4WCT-3 CUTLERY TRAYS', parts), { partId: 'a', how: 'item_number' });
   assert.deepEqual(matchPart('448 BCSC 9C pullout organizer', parts), { partId: 'b', how: 'item_number' });
-  assert.deepEqual(matchPart('21" GRASS Guides (stock)', parts), { partId: 'c', how: 'name' });
+  assert.deepEqual(matchPart('21" GRASS Guides (stock)', parts), { partId: 'c', how: 'guide' });
   assert.equal(matchPart('Grass Guides', parts), null); // which size? flagged
   assert.equal(matchPart('AB hinge plate', parts), null); // 2-character item numbers are too loose to trust; one-word names too
   assert.equal(matchPart('', parts), null);

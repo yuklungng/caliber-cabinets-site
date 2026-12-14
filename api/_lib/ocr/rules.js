@@ -176,6 +176,7 @@ const tokens = (s) => norm(s).split(/[^a-z0-9"']+/).map((t) => t.replace(/["']/g
  * Suggests a catalog part for a line: an item number that appears in the line (3+ characters, ignoring spaces and
  * punctuation) wins; otherwise a part whose name's words all appear in the line. Only a single clear winner is
  * returned, so an unclear match stays "no catalog match" for Mike to pick.
+ * Drawer guides match by brand, length and heavy duty (guideKey), since Mike never writes their part numbers.
  * parts: [{ id, item_number, name, vendor_id }]. Returns { partId, how } or null.
  */
 export function matchPart(text, parts) {
@@ -188,12 +189,50 @@ export function matchPart(text, parts) {
     if (top.length === 1) return { partId: top[0].id, how: 'item_number' };
     return null;
   }
+  // Drawer guides are written by length and brand only ("21" Grass guides", "18 Salice gudes heavy duty").
+  const g = guideKey(text);
+  if (g) {
+    const same = parts.filter((p) => guideKey(p.name) === g);
+    if (same.length === 1) return { partId: same[0].id, how: 'guide' };
+    if (same.length > 1) return null;
+  }
   const lineTokens = new Set(tokens(text));
   const byName = parts.filter((p) => { const t = tokens(p.name); return t.length >= 2 && t.every((x) => lineTokens.has(x)); });
   if (!byName.length) return null;
   const most = Math.max(...byName.map((p) => tokens(p.name).length));
   const top = byName.filter((p) => tokens(p.name).length === most);
   return top.length === 1 ? { partId: top[0].id, how: 'name' } : null;
+}
+
+// Brand words as Mike writes them, misspellings included: Grass (Geass, Gorass, Greass, arass), Salice (Salxe, Selice).
+const GUIDE_BRANDS = [
+  ['grass', (w) => /^[a-z]{0,3}r?[a-z]?as{2,3}$/.test(w) && w.length >= 4 && !['glass', 'class', 'brass', 'pass', 'mass', 'bass'].includes(w)],
+  ['salice', (w) => /^s[ae]l[a-z0-9]{1,3}e$/.test(w)],
+];
+const GUIDE_WORD = /^[gq][a-z]{2,7}$/; // guides, goides, gudes, gordes, quides, guwes, gubes, gnides...
+
+/**
+ * "grass|21|hd" for a drawer guide line: brand, length in inches (8-30) and heavy duty. Needs the brand word with a
+ * guide word up to 3 words away (Salice alone is enough), and a length written before them or with an inch mark.
+ * Null for anything else.
+ */
+export function guideKey(text) {
+  const words = norm(text).replace(/(\d)\s*("|''|in\b|n\b)/g, '$1 " ').split(/[^a-z0-9"]+/).filter(Boolean);
+  let brand = null;
+  let at = -1;
+  for (let i = 0; i < words.length; i++) {
+    const b = GUIDE_BRANDS.find(([, test]) => test(words[i]));
+    const near = words.slice(Math.max(0, i - 3), i + 4).some((w, k) => k !== Math.min(3, i) && GUIDE_WORD.test(w) && !/^(grass|glass)$/.test(w));
+    if (b && (near || b[0] === 'salice')) { brand = b[0]; at = i; break; }
+  }
+  if (!brand) return null;
+  const nums = words.map((w, i) => ({ w, i })).filter(({ w }) => /^\d{1,2}$/.test(w) && +w >= 8 && +w <= 30);
+  const marked = nums.find(({ i }) => words[i + 1] === '"');
+  const before = nums.filter(({ i }) => i < at).pop();
+  const len = (marked ?? before)?.w;
+  if (!len) return null;
+  const heavy = /\b(h[uv]y|heavy|hvy|hd)\b/.test(norm(text)) && /\b(duty|puty|dty)\b|\bhd\b/.test(norm(text));
+  return `${brand}|${len}|${heavy ? 'hd' : 'std'}`;
 }
 
 // ---- Adding a part from a captured line ----

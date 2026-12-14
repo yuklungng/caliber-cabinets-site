@@ -28,7 +28,7 @@ export const PHOTO_BUCKET = 'dev-order-photos';
 const LINK_SECONDS = 3600;
 const MAX_LINES = 200;
 const MAX_TEXT = 300;
-const MATCH_HOW = new Set(['item_number', 'name', 'manual']);
+const MATCH_HOW = new Set(['item_number', 'name', 'guide', 'manual']);
 const ACTIONS = new Set(['captures', 'capture-jobs', 'capture-start', 'capture-read', 'capture-get', 'capture-save', 'capture-discard', 'capture-vendors', 'capture-add-part']);
 export const isCaptureAction = (action) => ACTIONS.has(action);
 const isId = (v) => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v);

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
+import { portalSessionGone } from '../lib/signedOut.js';
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import { MOBILE_TOKEN_KEY, MOBILE_USER_KEY, captureCall } from '../components/production/captureLib.js';
 
@@ -159,7 +160,7 @@ export function MobilePage() {
     fetch('/api/admin-settings?resource=flags', { headers: { Authorization: `Bearer ${session.token}` } })
       .then(async (r) => {
         if (gone) return;
-        if (r.status === 401) { clearStored(); setSession(null); return; }
+        if (r.status === 401) { if (await portalSessionGone(r)) { clearStored(); setSession(null); } else window.location.reload(); return; }
         setFlags(r.ok ? await r.json() : {});
       })
       .catch(() => { if (!gone) setFlags({}); });

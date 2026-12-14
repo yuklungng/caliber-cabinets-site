@@ -1,4 +1,5 @@
 import { Fragment, lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { portalSessionGone } from '../lib/signedOut.js';
 import { createClient } from '@supabase/supabase-js';
 import { Eye, EyeOff } from 'lucide-react';
 import { FileDropZone } from '../components/FileDropZone.jsx';
@@ -3415,7 +3416,7 @@ function LeadsView({ currentUser, onWinRateUpdate }) {
     setLoadError('');
     try {
       const r = await apiCall('/api/admin-leads');
-      if (r.status === 401) { sessionStorage.clear(); window.location.reload(); return; }
+      if (r.status === 401) { if (await portalSessionGone(r)) sessionStorage.clear(); window.location.reload(); return; }
       const d = await r.json();
       setLeads((prev) => {
         const incoming = d.leads ?? [];
@@ -4413,8 +4414,8 @@ function PerformanceView() {
   useEffect(() => {
     setIsLoading(true);
     Promise.all([
-      apiCall('/api/admin-leads').then((r) => {
-        if (r.status === 401) { sessionStorage.clear(); window.location.reload(); }
+      apiCall('/api/admin-leads').then(async (r) => {
+        if (r.status === 401) { if (await portalSessionGone(r)) sessionStorage.clear(); window.location.reload(); }
         return r.json();
       }),
       apiCall('/api/admin-analytics').then((r) => r.json()).catch(() => null),

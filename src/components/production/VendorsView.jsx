@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { guessColumns, parseCsv } from './csv.js';
 import { READERS, detectCatalog, readCaldoor } from './catalogReader.js';
+import { readHafele } from './hafeleReader.js';
 import { looksLikePriceBook } from './priceBookReader.js';
 import { PartPriceTables, PriceBookRead, PricesPanel } from './PriceBooksView.jsx';
 import { findDomains, guessVendor } from './vendorMatch.js';
@@ -707,12 +708,14 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
   const [edition, setEdition] = useState('');
   const [reader, setReader] = useState(initialReader in READERS ? initialReader : 'caldoor');
   const [reading, setReading] = useState(null); // { page, pages }
+  const [fromPage, setFromPage] = useState('');
+  const [toPage, setToPage] = useState('');
   const [result, setResult] = useState(null);
   const [upload, setUpload] = useState(null); // { done, total, step }
   const [err, setErr] = useState('');
   const stop = useRef(null);
   const thumbs = useRef([]);
-  useEffect(() => () => { stop.current?.abort(); thumbs.current.forEach(URL.revokeObjectURL); }, []);
+  useEffect(() => () => { stop.current?.abort(); thumbs.current.forEach((t) => URL.revokeObjectURL(t.url)); }, []);
 
   async function read(e) {
     e.preventDefault();
@@ -720,9 +723,16 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
     setErr(''); setResult(null); setReading({ page: 0, pages: 0 });
     stop.current = new AbortController();
     try {
-      const r = await readCaldoor(file, { onProgress: setReading, signal: stop.current.signal });
-      thumbs.current.forEach(URL.revokeObjectURL);
-      thumbs.current = r.parts.slice(0, 18).map((p) => URL.createObjectURL(p.blob));
+      const opts = { onProgress: setReading, signal: stop.current.signal };
+      // A page range reads only part of a big catalog (the Häfele main catalog has 1,500 pages).
+      const r = reader === 'hafele'
+        ? await readHafele(file, { ...opts, from: Number(fromPage) || 1, to: Number(toPage) || Infinity })
+        : await readCaldoor(file, opts);
+      thumbs.current.forEach((t) => URL.revokeObjectURL(t.url));
+      // One thumbnail per picture (a Häfele block's parts share one), named after its first part.
+      const firstOf = new Map();
+      for (const p of r.parts) if (p.blob && !firstOf.has(p.blob)) firstOf.set(p.blob, p);
+      thumbs.current = [...firstOf.values()].slice(0, 18).map((p) => ({ url: URL.createObjectURL(p.blob), name: p.itemNumber ? `${p.itemNumber} ${p.name}` : p.name }));
       setResult(r);
     } catch (x) {
       setErr(x.message === 'Stopped' ? 'Stopped.' : `Could not read this PDF: ${x.message}`);
@@ -730,9 +740,17 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
   }
 
   async function send() {
-    const parts = result.parts.map((p, i) => ({ ...p, img: `p${String(p.page).padStart(3, '0')}-${String(i + 1).padStart(4, '0')}.jpg` }));
+    const parts = result.parts.map((p) => ({ ...p }));
+    // One upload per picture: a Häfele block's parts share theirs.
+    const pics = [];
+    const picOf = new Map();
+    for (const p of parts) {
+      if (!p.blob) continue;
+      if (!picOf.has(p.blob)) { const pic = { blob: p.blob, img: `p${String(p.page).padStart(4, '0')}-${String(pics.length + 1).padStart(4, '0')}.jpg`, path: null }; picOf.set(p.blob, pic); pics.push(pic); }
+      p.pic = picOf.get(p.blob);
+    }
     const pages = [...result.pageImages.entries()].map(([n, blob]) => ({ name: `page-${String(n).padStart(3, '0')}.jpg`, blob }));
-    const total = pages.length + parts.length;
+    const total = pages.length + pics.length;
     let done = 0;
     setErr(''); setUpload({ done, total, step: 'Starting' });
     let fileRow = null;
@@ -752,12 +770,14 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
         }
       };
       await putAll('pages', pages, (x) => x.name, (x) => x.blob);
-      await putAll('img', parts, (x) => x.img, (x) => x.blob, (item, u) => { item.imagePath = u.path; });
+      await putAll('img', pics, (x) => x.img, (x) => x.blob, (item, u) => { item.path = u.path; });
+      for (const p of parts) p.imagePath = p.pic?.path ?? null;
       const sum = { added: 0, updated: 0, skippedRejected: 0, duplicates: 0 };
       for (let i = 0; i < parts.length; i += 200) {
         setUpload({ done, total, step: 'Saving parts' });
         const r = await call('vendor-catalog-parts', { body: { fileId: fileRow.id, parts: parts.slice(i, i + 200).map((p) => ({
           kind: p.kind, name: p.name, category: p.category, options: p.options, page: p.page, imagePath: p.imagePath,
+          itemNumber: p.itemNumber ?? null, description: p.description ?? null,
         })) } });
         for (const k of Object.keys(sum)) sum[k] += r[k] ?? 0;
       }
@@ -787,6 +807,15 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
             {Object.entries(READERS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </Labeled>
+        {reader === 'hafele' && (
+          <Labeled label="Pages (optional)">
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <input style={{ ...field, width: '80px' }} inputMode="numeric" value={fromPage} onChange={(e) => setFromPage(e.target.value.replace(/\D/g, ''))} placeholder="from" aria-label="From page" />
+              <span>to</span>
+              <input style={{ ...field, width: '80px' }} inputMode="numeric" value={toPage} onChange={(e) => setToPage(e.target.value.replace(/\D/g, ''))} placeholder="to" aria-label="To page" />
+            </div>
+          </Labeled>
+        )}
         <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
           {!reading && !result && <button type="submit" style={primary} disabled={!file}>Read catalog</button>}
           {reading && (
@@ -807,14 +836,14 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
           </p>
           {byCategory.length > 0 && <p style={{ ...muted, fontSize: '12px', margin: 0 }}>{byCategory.map(([c, n]) => `${c}: ${n}`).join(' · ')}</p>}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: '8px' }}>
-            {thumbs.current.map((u, i) => (
-              <figure key={u} style={{ margin: 0, display: 'grid', gap: '2px' }}>
-                <img src={u} alt={result.parts[i].name} style={{ width: '100%', height: '90px', objectFit: 'contain', background: '#f9fafb', borderRadius: '4px' }} />
-                <figcaption style={{ fontSize: '11px', color: '#374151' }}>{result.parts[i].name}</figcaption>
+            {thumbs.current.map((t) => (
+              <figure key={t.url} style={{ margin: 0, display: 'grid', gap: '2px' }}>
+                <img src={t.url} alt={t.name} style={{ width: '100%', height: '90px', objectFit: 'contain', background: '#f9fafb', borderRadius: '4px' }} />
+                <figcaption style={{ fontSize: '11px', color: '#374151' }}>{t.name}</figcaption>
               </figure>
             ))}
           </div>
-          {result.parts.length > 18 && <span style={{ ...muted, fontSize: '12px' }}>The first 18 shown. After the upload they are all in use; check, correct or delete them as you come across them.</span>}
+          {result.parts.length > 18 && <span style={{ ...muted, fontSize: '12px' }}>The first 18 pictures shown. After the upload they are all in use; check, correct or delete them as you come across them.</span>}
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
             {!upload && result.parts.length > 0 && <button type="button" style={primary} onClick={send}>Upload {result.parts.length} parts and {result.pageImages.size} page pictures</button>}
             {!upload && <button type="button" style={ctl} onClick={() => setResult(null)}>Start over</button>}

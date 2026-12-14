@@ -19,6 +19,12 @@ export const READER_INFO = {
     // Words in the catalog (its contents page and first pages) that mark a Cal Door catalog.
     signature: /\becho wood\b|\bflex line\b|\brtf (doors|glass|foil)|caldoor\.com|cal door/i,
   },
+  hafele: {
+    label: 'Häfele (product tables with item numbers like 541.32.460)',
+    vendorName: 'Häfele',
+    website: 'hafele.com',
+    signature: /hafele\.com|h[äa]fele/i,
+  },
 };
 
 // Web addresses that say nothing about the vendor.

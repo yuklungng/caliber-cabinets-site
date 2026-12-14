@@ -4,6 +4,7 @@ import { cleanCatalogParts, cleanItemNumber, cleanPart, cleanPrice, cleanVendor,
 import { canSeePrices, isVendorAction } from '../api/_lib/productionVendorsApi.js';
 import { nonPartReason } from '../src/components/production/reviewHints.js';
 import { caldoorPageParts, joinTiles, nameParts } from '../src/components/production/catalogReader.js';
+import { hafelePageParts } from '../src/components/production/hafeleReader.js';
 import { findDomains, guessReader, guessVendor, hostOf, nameKey } from '../src/components/production/vendorMatch.js';
 
 let failed = 0;
@@ -98,7 +99,8 @@ check('web addresses and names for matching', () => {
 
 check('catalog layout is recognised from its contents', () => {
   assert.equal(guessReader('NEW DOOR STYLES 2024 ECHO WOOD SLAB FRONT SERIES RTF FOIL COLORS'), 'caldoor');
-  assert.equal(guessReader('Sliding Door Hardware www.hafele.com/us'), null);
+  assert.equal(guessReader('Sliding Door Hardware www.hafele.com/us'), 'hafele');
+  assert.equal(guessReader('Top Knobs decorative hardware'), null);
 });
 
 check('vendor guess: web address, layout, earlier catalog, name, or a new vendor', () => {
@@ -179,6 +181,52 @@ check('names: same name, different doors kept by page; same door in several foil
   ]);
   assert.deepEqual(names(out), ['Sierra French Lite (p. 36)', 'Sierra French Lite (p. 37)', 'Delaware RTF (S-Panel)', 'Delaware RTF (C-Panel)', 'San Marino RTF Glass']);
   assert.match(out.find((p) => p.name === 'San Marino RTF Glass').options, /Also shown in Merapi \(p\. 62\)/);
+});
+
+// A Häfele page laid out like Kitchen Solutions p. 8 (LeMans II), cut down: title, block heading, bullets, a table
+// with value columns and two finish columns, Supplied With, a photo above, and finish swatches near the table.
+check('Häfele reader: one part per item number, named from family, heading, row values and finish column', () => {
+  const t = (text, x0, top, size = 8, w = text.length * 4) => ({ text, x0, x1: x0 + w, top, size });
+  const words = [
+    t('CORNER SPACES', 36, 25, 10), t('LEMANS II', 36, 181, 40, 191),
+    t('Shelf Sets', 36, 525), t('> An efficient storage solution', 36, 534), t('> Weight capacity/tray: max. 55 lb', 36, 543),
+    t('Capacity', 167, 583, 8, 35), t('maple/', 293, 583, 8, 27), t('white/', 347, 583, 8, 24),
+    t('Model', 41, 588, 8, 24), t('Shelf size', 104, 588, 8, 38), t('Swing', 230, 588, 8, 24),
+    t('(sq. in.)', 167, 592, 8, 29), t('champagne', 293, 592, 8, 46), t('chrome', 347, 592, 8, 29),
+    t('60', 41, 605, 8, 9), t('21"', 104, 605, 8, 12), t('1,057', 167, 605, 8, 20), t('right', 230, 605, 8, 15), t('541.32.460', 293, 605, 8, 40), t('541.32.140', 347, 605, 8, 39),
+    t('60', 41, 616, 8, 9), t('21"', 104, 616, 8, 12), t('1,057', 167, 616, 8, 20), t('left', 230, 616, 8, 10), t('541.32.461', 293, 616, 8, 40), t('541.32.141', 347, 616, 8, 39),
+    t('Supplied With', 36, 629, 8, 55), t('2 Shelves', 36, 638, 8, 40), t('Note', 36, 647, 8, 20),
+  ];
+  const boxes = [{ x0: 269, y0: 0, x1: 612, y1: 406 }, { x0: 287, y0: 427, x1: 396, y1: 500 }];
+  const r = hafelePageParts(words, boxes, 612, 783);
+  const parts = r.blocks.flatMap((b) => b.parts);
+  assert.deepEqual(parts.map((p) => p.itemNumber), ['541.32.460', '541.32.140', '541.32.461', '541.32.141']);
+  assert.equal(parts[0].name, 'Lemans II Shelf Sets – 60, 21", right, maple/champagne'); // capacity stays out of the name
+  assert.equal(parts[3].name, 'Lemans II Shelf Sets – 60, 21", left, white/chrome');
+  assert.match(parts[0].options, /Capacity \(sq\. in\.\): 1,057/);
+  assert.match(parts[0].options, /Supplied with: 2 Shelves$/); // stops at the Note
+  assert.equal(parts[0].category, 'Corner Spaces');
+  assert.match(parts[0].description, /^An efficient storage solution\nWeight capacity/);
+  assert.deepEqual(r.blocks[0].rect, { x0: 269, y0: 0, x1: 612, y1: 406 }); // the product photo, not a finish swatch
+  // The next page carries the family and section over.
+  const next = hafelePageParts([t('Frames', 36, 100), t('Finish', 41, 120, 8, 24), t('Item No.', 230, 120, 8, 33), t('silver', 41, 131, 8, 24), t('541.06.901', 230, 131, 8, 40)], [], 612, 783, { family: r.family, section: r.section });
+  const p2 = next.blocks[0].parts[0];
+  assert.equal(p2.name, 'Lemans II Frames – silver'); // "Item No." is not a finish
+  assert.equal(p2.category, 'Corner Spaces');
+});
+
+check('Häfele reader: the index at the back (dot leaders and page numbers) is skipped', () => {
+  const t = (text, x0, top) => ({ text, x0, x1: x0 + text.length * 4, top, size: 8 });
+  const words = [];
+  for (let i = 0; i < 10; i++) words.push(t(`541.32.4${i}0`, 36, 100 + i * 12), t('. . . . . . . . .', 80, 100 + i * 12), t('8', 140, 100 + i * 12));
+  const r = hafelePageParts(words, [], 612, 783);
+  assert.equal(r.index, true);
+  assert.equal(r.blocks.length, 0);
+});
+
+check('Häfele catalogs are told apart from Cal Door ones', () => {
+  assert.equal(guessReader('KITCHEN SOLUTIONS 2026 www.hafele.com'), 'hafele');
+  assert.equal(guessReader('Echo Wood caldoor.com'), 'caldoor');
 });
 
 if (failed) { console.log(`${failed} FAILED`); process.exit(1); } else console.log('ALL PASSED');

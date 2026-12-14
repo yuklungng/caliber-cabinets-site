@@ -4,6 +4,22 @@ import ShopView from './ShopView.jsx';
 import VendorsView from './VendorsView.jsx';
 import CaptureView from './CaptureView.jsx';
 import { captureCall, openCapturePhoto } from './captureLib.js';
+import PartDetail from './PartDetail.jsx';
+
+// The catalog part a saved line was matched to: a link that opens its picture and details.
+function CatalogLink({ catalog }) {
+  const [open, setOpen] = useState(false);
+  if (!catalog) return null;
+  return (
+    <>
+      <button type="button" onClick={(e) => { e.stopPropagation(); setOpen(true); }} title="Show the catalog part"
+        style={{ display: 'block', border: 0, background: 'none', padding: '1px 0', color: '#166534', fontSize: '11px', textDecoration: 'underline', textAlign: 'left', cursor: 'pointer' }}>
+        {[catalog.vendor, catalog.itemNumber, catalog.name].filter(Boolean).join(' · ')}
+      </button>
+      {open && <PartDetail id={catalog.id} vendor={catalog.vendor} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
 import { UNUSUAL_QTY, daysBefore, flattenOrders, isReceived, ordersSince, qtyToCheck, searchParts } from './partsIndex.js';
 
 // Job list for the Production module. Data comes from the tidy tables the sheet sync fills
@@ -116,7 +132,7 @@ function PartsList({ order, onChange }) {
     const body = { qty: draft.qty === '' ? null : Number(draft.qty), name: draft.name };
     const j = await call('part-save', editing === 'new' ? { ...body, orderId: order.id } : { ...body, id: editing });
     if (!j) return;
-    onChange((parts) => (editing === 'new' ? [...parts, j.part] : parts.map((p) => (p.id === j.part.id ? j.part : p))));
+    onChange((parts) => (editing === 'new' ? [...parts, j.part] : parts.map((p) => (p.id === j.part.id ? { ...j.part, catalog: p.catalog } : p)))); // the catalog link stays
     setEditing(null);
   }
 
@@ -164,6 +180,7 @@ function PartsList({ order, onChange }) {
             {p.fromNotes && <span style={{ color: '#9ca3af', fontSize: '11px' }}> (from notes)</span>}
             {p.edited && <span style={{ color: '#9ca3af', fontSize: '11px' }}> (edited)</span>}
             {qtyToCheck(p) && <CheckQty />}
+            <CatalogLink catalog={p.catalog} />
           </span>
         </div>
       )))}
@@ -711,7 +728,7 @@ function PartsView({ jobs, orphans, onOpenJob }) {
               </div>
               {o.parts.length > 0 ? (
                 <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', color: '#374151' }}>
-                  {o.parts.map((p, i) => <li key={p.id ?? i}>{p.qty ?? '?'} × {p.name}{qtyToCheck(p) && <CheckQty />}</li>)}
+                  {o.parts.map((p, i) => <li key={p.id ?? i}>{p.qty ?? '?'} × {p.name}{qtyToCheck(p) && <CheckQty />}<CatalogLink catalog={p.catalog} /></li>)}
                 </ul>
               ) : <div style={{ fontSize: '12px', color: '#9ca3af' }}>No parts read from this order.</div>}
               {o.notes && <div style={{ marginTop: '4px', fontSize: '12px', color: '#6b7280' }}>Notes: {o.notes}</div>}

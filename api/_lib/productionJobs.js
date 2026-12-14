@@ -53,6 +53,7 @@ function partsLookup(parts) {
     return rows.filter((p) => !p.removed_at).sort((a, b) => a.line_no - b.line_no).map((p) => ({
       id: p.id, qty: p.qty, name: p.part_name,
       fromNotes: p.line_no >= 1000 && p.line_no < 2000, manual: p.source === 'manual', edited: !!p.edited,
+      ...(p.catalog ? { catalog: p.catalog } : {}),
     }));
   };
 }

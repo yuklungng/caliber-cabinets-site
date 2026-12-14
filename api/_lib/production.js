@@ -83,6 +83,23 @@ export function publicFlags() {
  * Handler for ?resource=production. The caller has already authenticated.
  * With the flag off it answers 404, as if the endpoint did not exist.
  */
+/** Adds catalog: { id, vendor, itemNumber, name } to each hardware line that is matched to a vendor part. */
+async function attachCatalog(supabase, parts) {
+  const ids = [...new Set(parts.map((p) => p.vendor_part_id).filter(Boolean))];
+  if (!ids.length) return;
+  const found = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await supabase.from(tbl('vendor_parts')).select('id, vendor_id, item_number, name').in('id', ids.slice(i, i + 200)).is('removed_at', null);
+    if (error) throw new Error(error.message);
+    found.push(...data);
+  }
+  const { data: vendors, error } = await supabase.from(tbl('vendors')).select('id, name');
+  if (error) throw new Error(error.message);
+  const vendorName = new Map(vendors.map((v) => [v.id, v.name]));
+  const byId = new Map(found.map((v) => [v.id, { id: v.id, vendor: vendorName.get(v.vendor_id) ?? null, itemNumber: v.item_number, name: v.name }]));
+  for (const p of parts) if (p.vendor_part_id) p.catalog = byId.get(p.vendor_part_id) ?? null;
+}
+
 export async function handleProduction(req, res, auth) {
   if (!isProductionModuleEnabled()) return res.status(404).json({ error: 'Not found' });
   if (!auth?.isSuperAdmin) return res.status(403).json({ error: 'Super admin required' });
@@ -246,7 +263,7 @@ export async function handleProduction(req, res, auth) {
         readAll(supabase, tbl('install_events'), '*', live),
         readAll(supabase, tbl('hardware_orders'), 'source_row_id, job_ref, job_name, order_text, ordered_on, ordered_text, received_on, received_text, status, notes, photo_url', live),
         readAll(supabase, tbl('sheet_rows_raw'), 'row_id, row_number', (q) => q.eq('sheet_key', 'production_status')),
-        readAll(supabase, tbl('hardware_parts'), 'id, order_source_row_id, line_no, qty, part_name, source, edited, removed_at'),
+        readAll(supabase, tbl('hardware_parts'), 'id, order_source_row_id, line_no, qty, part_name, source, edited, removed_at, vendor_part_id'),
         // Ticks from the Shop view; if they cannot be read the jobs still load, with the sheet's boxes only.
         readAll(supabase, tbl('job_step_ticks'), 'job_row_id, step, done, ticked_by, ticked_at').catch(() => []),
         // A job's extra invoices (db/production/008). If they cannot be read, each job has its own number only.
@@ -261,6 +278,9 @@ export async function handleProduction(req, res, auth) {
       const installs = applyAliases(installs0, aliases);
       const hardware = applyAliases(hardware0, aliases);
       const rowNumbers = new Map(raw.map((r) => [r.row_id, r.row_number]));
+      // The catalog part each saved line is matched to (vendor, item number, name), for the job card. If it cannot be read,
+      // the lines still show, without the link.
+      await attachCatalog(supabase, parts).catch(() => {});
       const list = buildJobList({ jobs, installs, hardware, rowNumbers, parts, ticks });
 
       // Deal links. payment_schedule is a live table, read only here; links are in dev_job_links.

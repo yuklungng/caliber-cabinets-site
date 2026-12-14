@@ -14,7 +14,8 @@ const PICTURE_DPI = 110;
 const PAGE_JPEG = 0.7;
 const PART_JPEG = 0.82;
 
-export const HAFELE_ITEM = /^\d{3}\.\d{2}\.\d{3}$/;
+// A star after the number points to a footnote on the page ("543.34.944*").
+export const HAFELE_ITEM = /^\d{3}\.\d{2}\.\d{3}\*?$/;
 const isItem = (t) => HAFELE_ITEM.test(t.text);
 const isBullet = (t) => /^>/.test(t.text);
 const LEADER = /^\.{2,}$|^(\. ?){2,}\.?$/;
@@ -207,7 +208,9 @@ export function hafelePageParts(words, boxes, width, height, carry = {}) {
         const name = ([base || c.text, nameBits.join(', ')].filter(Boolean).join(' – ')).slice(0, 200);
         const options = [...values.map((v) => (v.label ? `${v.label}: ${v.text}` : v.text)), finish ? `Finish: ${finish}` : null,
           supplied.length ? `Supplied with: ${supplied.join(', ')}` : null].filter(Boolean).join('\n');
-        parts.push({ itemNumber: c.text, name, description: bullets.join('\n').slice(0, 2000) || null, options: options || null, category: section ? titleCase(section) : null });
+        const starred = c.text.endsWith('*');
+        const opts = [options, starred ? 'Marked * in the catalog: see the note on its page' : null].filter(Boolean).join('\n');
+        parts.push({ itemNumber: c.text.replace(/\*$/, ''), name, description: bullets.join('\n').slice(0, 2000) || null, options: opts || null, category: section ? titleCase(section) : null });
       }
     }
 

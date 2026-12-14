@@ -215,6 +215,15 @@ check('Häfele reader: one part per item number, named from family, heading, row
   assert.equal(p2.category, 'Corner Spaces');
 });
 
+check('Häfele reader: a starred item number (footnote) is read without the star', () => {
+  const t = (text, x0, top, w = text.length * 4) => ({ text, x0, x1: x0 + w, top, size: 8 });
+  const r = hafelePageParts([t('Post Kits', 36, 100), t('Finish', 41, 120), t('Item No.', 230, 120), t('anthracite', 41, 131), t('543.34.944*', 230, 131)], [], 612, 783, { family: 'LEMANS II', section: 'CORNER SPACES' });
+  const p = r.blocks[0].parts[0];
+  assert.equal(p.itemNumber, '543.34.944');
+  assert.equal(p.name, 'Lemans II Post Kits – anthracite');
+  assert.match(p.options, /Marked \* in the catalog/);
+});
+
 check('Häfele reader: the index at the back (dot leaders and page numbers) is skipped', () => {
   const t = (text, x0, top) => ({ text, x0, x1: x0 + text.length * 4, top, size: 8 });
   const words = [];

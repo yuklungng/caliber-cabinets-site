@@ -21,3 +21,32 @@ export async function portalSessionGone(response) {
   sessionStorage.setItem(KEY, String(Date.now()));
   return false;
 }
+
+// Preview builds sit behind Vercel's own sign-in. When its check expires (about hourly), Vercel sends the tab
+// through its login and back, and the tab comes back without its sessionStorage, so the portal sign-in was lost
+// although the server session (7 days) was still good. On preview hosts only, a copy of the sign-in is kept in
+// localStorage and put back on load; signing out, or the server rejecting the token, removes it. Production keeps
+// the sign-in for the tab only, as before.
+const COPY = 'preview_admin_signin';
+const onPreview = () => { try { return location.hostname.endsWith('.vercel.app'); } catch { return false; } };
+
+export function keepPreviewSignIn() {
+  if (!onPreview()) return;
+  try {
+    const token = sessionStorage.getItem('admin_token'); const user = sessionStorage.getItem('admin_user');
+    if (token && user) localStorage.setItem(COPY, JSON.stringify({ token, user }));
+  } catch { /* storage blocked */ }
+}
+
+export function restorePreviewSignIn() {
+  if (!onPreview()) return;
+  try {
+    if (sessionStorage.getItem('admin_token')) return;
+    const saved = JSON.parse(localStorage.getItem(COPY) ?? 'null');
+    if (saved?.token && saved?.user) { sessionStorage.setItem('admin_token', saved.token); sessionStorage.setItem('admin_user', saved.user); }
+  } catch { /* storage blocked or bad copy */ }
+}
+
+export function forgetPreviewSignIn() {
+  try { localStorage.removeItem(COPY); } catch { /* storage blocked */ }
+}

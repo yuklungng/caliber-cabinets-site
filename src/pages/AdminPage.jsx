@@ -1,5 +1,5 @@
 import { Fragment, lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { portalSessionGone } from '../lib/signedOut.js';
+import { portalSessionGone, keepPreviewSignIn, restorePreviewSignIn, forgetPreviewSignIn } from '../lib/signedOut.js';
 import { createClient } from '@supabase/supabase-js';
 import { Eye, EyeOff } from 'lucide-react';
 import { FileDropZone } from '../components/FileDropZone.jsx';
@@ -3416,7 +3416,7 @@ function LeadsView({ currentUser, onWinRateUpdate }) {
     setLoadError('');
     try {
       const r = await apiCall('/api/admin-leads');
-      if (r.status === 401) { if (await portalSessionGone(r)) sessionStorage.clear(); window.location.reload(); return; }
+      if (r.status === 401) { if (await portalSessionGone(r)) { sessionStorage.clear(); forgetPreviewSignIn(); } window.location.reload(); return; }
       const d = await r.json();
       setLeads((prev) => {
         const incoming = d.leads ?? [];
@@ -4415,7 +4415,7 @@ function PerformanceView() {
     setIsLoading(true);
     Promise.all([
       apiCall('/api/admin-leads').then(async (r) => {
-        if (r.status === 401) { if (await portalSessionGone(r)) sessionStorage.clear(); window.location.reload(); }
+        if (r.status === 401) { if (await portalSessionGone(r)) { sessionStorage.clear(); forgetPreviewSignIn(); } window.location.reload(); }
         return r.json();
       }),
       apiCall('/api/admin-analytics').then((r) => r.json()).catch(() => null),
@@ -8149,6 +8149,7 @@ export function AdminPage() {
   }, [darkMode]);
 
   useEffect(() => {
+    restorePreviewSignIn();
     const token = sessionStorage.getItem('admin_token');
     const user = (() => { try { return JSON.parse(sessionStorage.getItem('admin_user') ?? ''); } catch { return null; } })();
 
@@ -8168,6 +8169,7 @@ export function AdminPage() {
   function handleLogin(token, user) {
     sessionStorage.setItem('admin_token', token);
     sessionStorage.setItem('admin_user', JSON.stringify(user));
+    keepPreviewSignIn();
     setCurrentUser(user);
     setAuthState('authed');
   }
@@ -8180,6 +8182,7 @@ export function AdminPage() {
     });
     sessionStorage.removeItem('admin_token');
     sessionStorage.removeItem('admin_user');
+    forgetPreviewSignIn();
     setCurrentUser(null);
     setAuthState('login');
   }

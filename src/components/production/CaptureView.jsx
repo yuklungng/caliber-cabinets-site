@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { uploadTo } from './vendorLib.js';
 import { captureCall } from './captureLib.js';
+import { PartWindow } from './vendorUi.jsx';
 // Pure helpers shared with the server's reader (no imports, no Node APIs).
 import { splitPart, guessVendor, vendorKey } from '../../../api/_lib/ocr/rules.js';
 
@@ -108,6 +109,7 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
   const [left, setLeft] = useState([]); // lines the reader left out (not parts); Mike can put one back
   const [adding, setAdding] = useState(null); // key of the line whose "Add as new part" form is open
   const [vendors, setVendors] = useState(null);
+  const [showPart, setShowPart] = useState(null); // the matched part whose details are open: { id, vendor }
 
   const grouped = jobs.some((j) => 'recent' in j);
   const jobOptions = useMemo(() => (grouped ? jobs : [...jobs].sort((a, b) => String(b.jobRef).localeCompare(String(a.jobRef), undefined, { numeric: true }))), [jobs, grouped]);
@@ -261,13 +263,23 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
                 {flag && <span style={{ color: '#b91c1c', fontWeight: '600' }}>Check quantity</span>}
                 {r.likely && <span style={{ color: '#b45309' }}>Quantity likely, check it</span>}
                 {r.match
-                  ? <span style={{ color: '#166534' }}>Catalog: {[r.match.vendor, r.match.itemNumber, r.match.name].filter(Boolean).join(' · ')} <button type="button" onClick={() => setRow(r.key, { match: null })} style={{ border: 0, background: 'none', color: '#6b7280', cursor: 'pointer', fontSize: '12px' }}>(not this)</button></span>
+                  ? <span style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', color: '#166534' }}>
+                      <button type="button" onClick={() => setShowPart({ id: r.match.id, vendor: r.match.vendor })} title="Show the part"
+                        style={{ border: 0, background: 'none', padding: '4px 0', color: '#166534', textDecoration: 'underline', textAlign: 'left', cursor: 'pointer', fontSize: '12px' }}>
+                        Catalog: {[r.match.vendor, r.match.itemNumber, r.match.name].filter(Boolean).join(' · ')}
+                      </button>
+                      <button type="button" onClick={() => setRow(r.key, { match: null })} title="This is not the right part"
+                        style={{ border: '1px solid #fca5a5', background: '#fef2f2', color: '#b91c1c', borderRadius: '999px', padding: '3px 10px', fontSize: '12px', fontWeight: '600', cursor: 'pointer', minHeight: '26px' }}>
+                        Not this part ✕
+                      </button>
+                    </span>
                   : <span style={{ color: '#b45309' }}>No catalog match {adding !== r.key && <button type="button" onClick={() => openAdd(r.key)} style={{ border: 0, background: 'none', color: '#78350f', fontWeight: '600', textDecoration: 'underline', cursor: 'pointer', fontSize: '12px', padding: '4px' }}>Add as new part</button>}</span>}
               </div>
               {adding === r.key && !r.match && vendors && <AddPartForm text={r.text} vendors={vendors} onAdded={(p) => partAdded(r.key, p)} onCancel={() => setAdding(null)} />}
             </div>
           );
         })}
+        {showPart && <PartDetail id={showPart.id} vendor={showPart.vendor} onClose={() => setShowPart(null)} />}
         <button type="button" onClick={() => setRows((rs) => [...rs, { key: ++keySeq, qty: '', text: '', raw: '', needsQty: false, likely: null, match: null }])} style={{ ...btn, width: '100%', marginBottom: '12px' }}>+ Add a line</button>
         {left.length > 0 && (
           <details style={{ fontSize: '13px', color: '#6b7280', margin: '0 0 12px' }}>
@@ -340,5 +352,40 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
         </div>
       )}
     </div>
+  );
+}
+
+// A matched catalog part: its picture, number, name and details, so Mike can see it is the right one.
+function PartDetail({ id, vendor, onClose }) {
+  const [p, setP] = useState(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    let gone = false;
+    captureCall('vendor-part', { params: { id } }).then((d) => { if (!gone) setP(d.part); }).catch((e) => { if (!gone) setErr(e.message); });
+    return () => { gone = true; };
+  }, [id]);
+  const price = p?.price?.price != null ? `$${Number(p.price.price).toFixed(2)}${p.price.unit ? ` / ${p.price.unit}` : ''}` : null;
+  return (
+    <PartWindow onClose={onClose}>
+      <div style={{ padding: '14px 16px', display: 'grid', gap: '10px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', alignItems: 'flex-start' }}>
+          <div>
+            <div style={{ fontSize: '12px', color: '#6b7280' }}>{[vendor, p?.category].filter(Boolean).join(' · ')}</div>
+            <div style={{ fontSize: '16px', fontWeight: '700', color: '#111827' }}>{p?.name ?? (err ? 'Part' : 'Loading…')}</div>
+            {p?.itemNumber && <div style={{ fontSize: '14px', color: '#374151', fontFamily: 'ui-monospace, monospace' }}>{p.itemNumber}</div>}
+          </div>
+          <button type="button" onClick={onClose} style={btn}>Close</button>
+        </div>
+        {err && <div style={{ color: '#b91c1c', fontSize: '13px' }}>Could not load the part: {err}</div>}
+        {p && (p.image
+          ? <img src={p.image} alt={p.name} style={{ width: '100%', maxHeight: '55vh', objectFit: 'contain', background: '#f9fafb', borderRadius: '8px' }} />
+          : <div style={{ padding: '24px', textAlign: 'center', color: '#9ca3af', background: '#f9fafb', borderRadius: '8px', fontSize: '13px' }}>No picture for this part</div>)}
+        {p?.options && <div style={{ whiteSpace: 'pre-line', fontSize: '13px', color: '#374151' }}>{p.options}</div>}
+        {p?.description && <div style={{ whiteSpace: 'pre-line', fontSize: '13px', color: '#6b7280' }}>{p.description}</div>}
+        {p && (price || p.page) && (
+          <div style={{ fontSize: '12px', color: '#6b7280' }}>{[price && `Last price ${price}`, p.page && `Catalog page ${p.page}`].filter(Boolean).join(' · ')}</div>
+        )}
+      </div>
+    </PartWindow>
   );
 }

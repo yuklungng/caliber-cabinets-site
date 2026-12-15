@@ -3,7 +3,7 @@ import { addDays, jobTouchesYear, mondayOf, todayIso, weekDays } from './weekSch
 import ShopView from './ShopView.jsx';
 import VendorsView from './VendorsView.jsx';
 import CaptureView from './CaptureView.jsx';
-import { captureCall, openCapturePhoto } from './captureLib.js';
+import { captureCall, openCapturePhoto, openPhoto } from './captureLib.js';
 import PartDetail from './PartDetail.jsx';
 
 // The catalog part a saved line was matched to: a link that opens its picture and details.
@@ -572,7 +572,7 @@ function JobCard({ job, open, onToggle, onParts, onLinked }) {
                     </div>
                     {o.photoUrl && (
                       <div style={{ margin: '0 0 4px' }}>
-                        <a href={o.photoUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: '12px', color: '#b45309' }}>View photo</a>
+                        <a href={o.photoUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => { e.preventDefault(); openPhoto(o.photoUrl); }} style={{ fontSize: '12px', color: '#b45309' }}>View photo</a>
                       </div>
                     )}
                     {o.captured && (
@@ -725,7 +725,7 @@ function PartsView({ jobs, orphans, onOpenJob }) {
               </div>
               <div style={{ margin: '6px 0', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
                 <ReceivedChip order={o} />
-                {o.photoUrl && <a href={o.photoUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: '12px', color: '#b45309' }}>View photo</a>}
+                {o.photoUrl && <a href={o.photoUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => { e.preventDefault(); openPhoto(o.photoUrl); }} style={{ fontSize: '12px', color: '#b45309' }}>View photo</a>}
                 {o.captured && <button type="button" onClick={() => openCapturePhoto(o.orderId)} style={{ fontSize: '12px', color: '#b45309', background: 'none', border: 0, padding: 0, textDecoration: 'underline', cursor: 'pointer' }}>View photo</button>}
               </div>
               {o.parts.length > 0 ? (

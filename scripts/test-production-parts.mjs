@@ -41,6 +41,13 @@ check('date range keeps dated orders on or after the cutoff, newest first', () =
   assert.deepEqual(r.map((x) => x.key), ['a:o1', 'b:o4']);
 });
 
+check('a list captured on the phone counts from the day it was saved', () => {
+  const cap = { key: 'cap', orderedOn: null, captured: { by: 'x', at: '2026-11-20T18:00:00Z' } };
+  const r = ordersSince([...flattenOrders(jobs), cap], '2026-10-17');
+  assert.deepEqual(r.map((x) => x.key), ['cap', 'a:o1', 'b:o4']);
+  assert.deepEqual(ordersSince([cap], '2026-11-25'), []);
+});
+
 check('all orders include undated ones last', () => {
   assert.deepEqual(ordersSince(flattenOrders(jobs), null).map((x) => x.key), ['a:o1', 'b:o4', 'a:o2', 'b:o3']);
 });

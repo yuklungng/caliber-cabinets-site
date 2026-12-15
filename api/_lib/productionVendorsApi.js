@@ -320,8 +320,9 @@ export async function handleVendors(req, res, auth, { tbl, tableMode }) {
       if (req.query.kind) { if (!PART_KINDS.includes(req.query.kind)) return res.status(400).json({ error: 'Unknown kind' }); q = q.eq('kind', req.query.kind); }
       // checked=no: only parts nobody has checked yet.
       if (req.query.checked === 'no') q = q.is('reviewed_at', null);
-      const term = searchTerm(req.query.q);
-      if (term) q = q.or(`name.ilike.*${term}*,item_number.ilike.*${term}*,description.ilike.*${term}*`);
+      for (const w of searchTerm(req.query.q).split(' ').filter(Boolean).slice(0, 5)) {
+        q = q.or(`name.ilike.*${w}*,item_number.ilike.*${w}*,description.ilike.*${w}*`);
+      }
       // Review lists keep catalog order (page by page); others sort by name.
       q = status === 'review' || req.query.checked === 'no' ? q.order('page', { ascending: true, nullsFirst: false }).order('created_at') : q.order('name');
       const { data, error, count } = await q.range(offset, offset + limit - 1);

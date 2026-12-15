@@ -534,7 +534,7 @@ export async function handleProduction(req, res, auth) {
   }
 
   // Editing a hardware order's part list. The only writes the screen can make, and only to dev_hardware_parts.
-  //   part-save   POST { id, qty, name }                    change a part
+  //   part-save   POST { id, qty, name, catalogId? }        change a part (catalogId: the catalog part, null = none)
   //               POST { orderId, qty, name }               add a part to an order (orderId = dev_hardware_orders.source_row_id)
   //   part-remove POST { id }                               remove a part (kept in the table with removed_at)
   // A changed or removed part is flagged edited, so re-reading the sheet never overwrites it.
@@ -546,6 +546,7 @@ export async function handleProduction(req, res, auth) {
     const shape = (p) => ({
       id: p.id, qty: p.qty, name: p.part_name,
       fromNotes: p.line_no >= 1000 && p.line_no < 2000, manual: p.source === 'manual', edited: !!p.edited,
+      ...(p.catalog ? { catalog: p.catalog } : {}),
     });
     try {
       const { createClient } = await import('@supabase/supabase-js');
@@ -565,15 +566,31 @@ export async function handleProduction(req, res, auth) {
 
       let input;
       try { input = cleanPartInput(body); } catch (e) { return res.status(400).json({ error: e.message }); }
+      // The catalog part, picked by hand. Left out = unchanged. A hand choice (or "none") is never replaced by
+      // automatic matching later (capture-relink skips match_how 'manual').
+      let link = {};
+      if (Object.prototype.hasOwnProperty.call(body, 'catalogId')) {
+        if (body.catalogId !== null && !isId(body.catalogId)) return res.status(400).json({ error: 'catalogId is invalid' });
+        if (body.catalogId) {
+          const { data: vp, error: vpErr } = await supabase.from(tbl('vendor_parts')).select('id').eq('id', body.catalogId).is('removed_at', null).maybeSingle();
+          if (vpErr) throw new Error(vpErr.message);
+          if (!vp) return res.status(400).json({ error: 'That catalog part is not in the catalog any more' });
+        }
+        link = { vendor_part_id: body.catalogId, match_how: 'manual' };
+      }
+      const reply = async (row) => {
+        await attachCatalog(supabase, [row]).catch(() => {});
+        return res.status(200).json({ part: shape(row) });
+      };
 
       if (body.id !== undefined && body.id !== null) {
         if (!isId(body.id)) return res.status(400).json({ error: 'id is invalid' });
         const { data, error } = await supabase.from(parts)
-          .update({ qty: input.qty, part_name: input.name, edited: true, edited_by: who, edited_at: now, updated_at: now })
+          .update({ qty: input.qty, part_name: input.name, ...link, edited: true, edited_by: who, edited_at: now, updated_at: now })
           .eq('id', body.id).is('removed_at', null).select('*').maybeSingle();
         if (error) throw new Error(error.message);
         if (!data) return res.status(404).json({ error: 'Part not found' });
-        return res.status(200).json({ part: shape(data) });
+        return reply(data);
       }
 
       if (!isId(body.orderId)) return res.status(400).json({ error: 'id or orderId is required' });
@@ -593,11 +610,11 @@ export async function handleProduction(req, res, auth) {
       const lineNo = Math.max(MANUAL_LINE_BASE - 1, last?.[0]?.line_no ?? 0) + 1;
       const { data, error } = await supabase.from(parts).insert({
         order_source_row_id: order.source_row_id, job_ref: order.job_ref, line_no: lineNo,
-        qty: input.qty, part_name: input.name, raw_line: '', source: 'manual',
+        qty: input.qty, part_name: input.name, raw_line: '', source: 'manual', ...link,
         edited: true, edited_by: who, edited_at: now,
       }).select('*').single();
       if (error) throw new Error(error.message);
-      return res.status(200).json({ part: shape(data) });
+      return reply(data);
     } catch (e) {
       return res.status(502).json({ error: String(e.message ?? e) });
     }

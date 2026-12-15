@@ -73,11 +73,16 @@ export function daysBefore(today, days) {
   return t.toISOString().slice(0, 10);
 }
 
+// The day an order counts from: its ordered date, or for a list captured on the phone (no ordered date) the local day
+// it was saved.
+const localDay = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString('en-CA'); };
+export const orderDay = (o) => o.orderedOn ?? (o.captured?.at ? localDay(o.captured.at) : null);
+
 /** Orders on or after `since` (ISO date; null = all), newest first. Undated orders only when since is null, last. */
 export function ordersSince(orders, since) {
   return orders
-    .filter((o) => (since ? o.orderedOn && o.orderedOn >= since : true))
-    .sort((a, b) => (b.orderedOn ?? '0000').localeCompare(a.orderedOn ?? '0000'));
+    .filter((o) => (since ? orderDay(o) && orderDay(o) >= since : true))
+    .sort((a, b) => (orderDay(b) ?? '0000').localeCompare(orderDay(a) ?? '0000'));
 }
 
 const norm = (s) => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();

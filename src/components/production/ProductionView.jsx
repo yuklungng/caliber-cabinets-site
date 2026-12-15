@@ -6,6 +6,61 @@ import CaptureView from './CaptureView.jsx';
 import { captureCall, openCapturePhoto, openPhoto } from './captureLib.js';
 import PartDetail from './PartDetail.jsx';
 
+// Vendor names for the catalog picker, read once per page.
+let vendorNames = null;
+const loadVendorNames = () => (vendorNames ??= captureCall('capture-vendors')
+  .then((d) => new Map(d.vendors.map((v) => [v.id, v.name])))
+  .catch((e) => { vendorNames = null; throw e; }));
+
+// In a part's edit form: the catalog part it is linked to, with a search to pick another or none.
+function CatalogPicker({ value, onChange }) {
+  const [searching, setSearching] = useState(false);
+  const [q, setQ] = useState('');
+  const [found, setFound] = useState(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    const term = q.trim();
+    if (term.length < 2) { setFound(null); return undefined; }
+    let gone = false;
+    const t = setTimeout(async () => {
+      try {
+        const [names, d] = await Promise.all([loadVendorNames(), captureCall('vendor-parts', { params: { q: term, limit: 8 } })]);
+        if (!gone) { setErr(''); setFound({ total: d.total, parts: d.parts.map((p) => ({ id: p.id, vendor: names.get(p.vendorId) ?? null, itemNumber: p.itemNumber, name: p.name })) }); }
+      } catch (e) { if (!gone) setErr(e.message); }
+    }, 300);
+    return () => { gone = true; clearTimeout(t); };
+  }, [q]);
+  const label = (c) => [c.vendor, c.itemNumber, c.name].filter(Boolean).join(' · ');
+  return (
+    <div style={{ marginBottom: '8px', fontSize: '12px', color: '#374151' }}>
+      <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+        <span style={{ color: '#6b7280' }}>Catalog part:</span>
+        {value ? <span style={{ color: '#166534' }}>{label(value)}</span> : <span style={{ color: '#9ca3af' }}>none</span>}
+        {!searching && <button type="button" onClick={() => setSearching(true)} style={smallBtn}>{value ? 'Change' : 'Find part'}</button>}
+        {value && <button type="button" onClick={() => onChange(null)} style={{ ...smallBtn, color: '#b91c1c' }}>Unlink</button>}
+      </div>
+      {searching && (
+        <div style={{ marginTop: '6px' }}>
+          <div style={{ display: 'flex', gap: '6px' }}>
+            <input type="search" autoFocus placeholder="Item number or words from the name" aria-label="Search the catalog" value={q}
+              onChange={(e) => setQ(e.target.value)} style={{ ...fieldStyle, flex: 1, minWidth: 0 }} />
+            <button type="button" onClick={() => { setSearching(false); setQ(''); }} style={smallBtn}>Close</button>
+          </div>
+          {err && <div style={{ color: '#b91c1c', marginTop: '4px' }}>{err}</div>}
+          {found && found.parts.length === 0 && <div style={{ color: '#6b7280', marginTop: '4px' }}>No catalog part matches. Try the item number or fewer words.</div>}
+          {found && found.parts.map((p) => (
+            <button key={p.id} type="button" onClick={() => { onChange(p); setSearching(false); setQ(''); }}
+              style={{ display: 'block', width: '100%', textAlign: 'left', marginTop: '4px', padding: '6px 8px', border: '1px solid #e5e7eb', borderRadius: '6px', background: '#fff', cursor: 'pointer', fontSize: '12px' }}>
+              {label(p)}
+            </button>
+          ))}
+          {found && found.total > found.parts.length && <div style={{ color: '#6b7280', marginTop: '4px' }}>{found.total} parts match; showing {found.parts.length}. Add a word to narrow it.</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // The catalog part a saved line was matched to: a link that opens its picture and details.
 function CatalogLink({ catalog }) {
   const [open, setOpen] = useState(false);
@@ -109,7 +164,7 @@ function CheckQty() {
 // through the normalize step yet has no ids and is shown read-only.
 function PartsList({ order, onChange }) {
   const [editing, setEditing] = useState(null); // a part id, 'new', or null
-  const [draft, setDraft] = useState({ qty: '', name: '' });
+  const [draft, setDraft] = useState({ qty: '', name: '', catalog: null });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const editable = Boolean(order.id) && order.parts.every((p) => p.id);
@@ -126,13 +181,15 @@ function PartsList({ order, onChange }) {
     } catch (e) { setErr(e.message); return null; } finally { setBusy(false); }
   }
 
-  const start = (p) => { setErr(''); setEditing(p ? p.id : 'new'); setDraft({ qty: p?.qty ?? '', name: p?.name ?? '' }); };
+  const start = (p) => { setErr(''); setEditing(p ? p.id : 'new'); setDraft({ qty: p?.qty ?? '', name: p?.name ?? '', catalog: p?.catalog ?? null }); };
 
   async function save() {
     const body = { qty: draft.qty === '' ? null : Number(draft.qty), name: draft.name };
+    const before = editing === 'new' ? null : order.parts.find((p) => p.id === editing)?.catalog ?? null;
+    if ((draft.catalog?.id ?? null) !== (before?.id ?? null)) body.catalogId = draft.catalog?.id ?? null;
     const j = await call('part-save', editing === 'new' ? { ...body, orderId: order.id } : { ...body, id: editing });
     if (!j) return;
-    onChange((parts) => (editing === 'new' ? [...parts, j.part] : parts.map((p) => (p.id === j.part.id ? { ...j.part, catalog: p.catalog } : p)))); // the catalog link stays
+    onChange((parts) => (editing === 'new' ? [...parts, j.part] : parts.map((p) => (p.id === j.part.id ? j.part : p))));
     setEditing(null);
   }
 
@@ -157,6 +214,7 @@ function PartsList({ order, onChange }) {
           style={{ ...fieldStyle, flex: 1, minWidth: 0 }}
         />
       </div>
+      <CatalogPicker value={draft.catalog} onChange={(c) => setDraft((d) => ({ ...d, catalog: c }))} />
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
         <button type="button" disabled={busy || !draft.name.trim()} onClick={save} style={{ ...smallBtn, background: '#78350f', color: '#fff', borderColor: '#78350f' }}>{busy ? 'Saving…' : 'Save'}</button>
         <button type="button" disabled={busy} onClick={() => setEditing(null)} style={smallBtn}>Cancel</button>
@@ -705,7 +763,7 @@ function PartsView({ jobs, orphans, onOpenJob }) {
               <div style={{ fontSize: '14px', color: '#111827' }}><strong>{l.qty ?? '?'}</strong> × {l.name}{l.check && <CheckQty />}</div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', alignItems: 'center', fontSize: '12px', color: '#6b7280' }}>
                 <JobName order={l.order} onOpenJob={onOpenJob} />
-                <span>Ordered {fmtDate(l.order.orderedOn, l.order.orderedText) || 'no date'}</span>
+                <span>{l.order.captured ? `Captured on phone ${new Date(l.order.captured.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : `Ordered ${fmtDate(l.order.orderedOn, l.order.orderedText) || 'no date'}`}</span>
                 <ReceivedChip order={l.order} />
               </div>
             </div>

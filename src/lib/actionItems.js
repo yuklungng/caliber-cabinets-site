@@ -8,6 +8,8 @@
 // With no installation / completion date set, those two are never overdue; the reminder asks for the date instead.
 // The Est. Date (3 weeks before delivery for Production) or, for a stage with its own invoice,
 // invoice date + 14 days only decides when a stage moves from Upcoming to Due Soon.
+// A stage with no QuickBooks link can't see payments, so it is never called overdue: past its deadline it
+// becomes "Not linked" (check QuickBooks) instead.
 const DAY = 86400000;
 const FOLLOW_UP_DAYS = 14;
 const SOON_DAYS = 7;
@@ -59,7 +61,8 @@ export function computeActionItems(deals, now = new Date()) {
       if (!remindOn) continue;
 
       const days = daysTo(remindOn);
-      const urgency = overdue ? 'overdue'
+      const unlinked = !stage.qb_invoice_id && !stage.qb_estimate_id;
+      const urgency = overdue ? (unlinked ? 'unlinked' : 'overdue')
         : days <= SOON_DAYS || (deadline && daysTo(deadline) <= SOON_DAYS) ? 'dueSoon' : 'upcoming';
 
       const billed = !!stage.invoice_date;
@@ -73,6 +76,11 @@ export function computeActionItems(deals, now = new Date()) {
       } else if (days < 0) message = billed ? `Payment expected since ${short(remindOn, today)}` : `Ready to invoice since ${short(remindOn, today)}`;
       else if (days === 0) message = billed ? 'Payment due today' : 'Invoice due today';
       else message = `${billed ? 'Payment' : 'Invoice'} due in ${plural(days, 'day')}`;
+
+      if (overdue && unlinked) {
+        const was = isDeposit ? `deposit was due ${short(deadline, today)}` : `${isFinal ? 'substantial completion' : 'installation'} was ${short(deadline, today)}`;
+        message = `Not linked to QuickBooks, may already be paid · ${was}`;
+      }
 
       let note = null;
       if (!overdue && !isDeposit) {
@@ -88,7 +96,7 @@ export function computeActionItems(deals, now = new Date()) {
         stageLabel: stage.label,
         amount,
         urgency,
-        action: billed ? 'Follow up on payment' : 'Send invoice',
+        action: urgency === 'unlinked' ? 'Check QuickBooks' : billed ? 'Follow up on payment' : 'Send invoice',
         message,
         note,
         sortDate: overdue ? deadline : remindOn,
@@ -96,7 +104,7 @@ export function computeActionItems(deals, now = new Date()) {
     }
   }
 
-  const order = { overdue: 0, dueSoon: 1, upcoming: 2 };
+  const order = { overdue: 0, unlinked: 1, dueSoon: 2, upcoming: 3 };
   return items.sort((a, b) => order[a.urgency] - order[b.urgency] || a.sortDate - b.sortDate);
 }
 

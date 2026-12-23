@@ -7316,6 +7316,7 @@ function parseLocalDateAM(dateStr) {
 
 const URGENCY_STYLE = {
   overdue:  { bg: '#fef2f2', border: '#fca5a5', text: '#b91c1c', dot: '#dc2626', tag: 'Overdue' },
+  unlinked: { bg: '#eff6ff', border: '#bfdbfe', text: '#1d4ed8', dot: '#2563eb', tag: 'Not Linked' },
   dueSoon:  { bg: '#fffbeb', border: '#fde68a', text: '#92400e', dot: '#d97706', tag: 'Due Soon' },
   upcoming: { bg: '#f9fafb', border: '#e5e7eb', text: '#374151', dot: '#9ca3af', tag: 'Upcoming' },
 };
@@ -7328,7 +7329,7 @@ function ActionItemsList({ deals, onSelectDeal }) {
     <div style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '16px 20px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px' }}>
         <span style={{ fontSize: '11px', fontWeight: '800', color: '#78350f', textTransform: 'uppercase', letterSpacing: '0.08em' }}>Action Items</span>
-        <span title="A deposit is overdue 14 days after its invoice, because the project does not start until it is paid. The production payment is overdue when not paid before the installation date. The final payment is overdue after the substantial completion date. Without those dates, production and final payments are never marked overdue." style={{ fontSize: '12px', color: '#9ca3af', cursor: 'help' }}>ⓘ</span>
+        <span title="A deposit is overdue 14 days after its invoice, because the project does not start until it is paid. The production payment is overdue when not paid before the installation date. The final payment is overdue after the substantial completion date. Without those dates, production and final payments are never marked overdue. A job not linked to QuickBooks shows “Not linked” instead, because the portal can’t see its payments." style={{ fontSize: '12px', color: '#9ca3af', cursor: 'help' }}>ⓘ</span>
         {overdueCount > 0 && (
           <span style={{ fontSize: '10px', fontWeight: '800', padding: '2px 8px', borderRadius: '999px', background: '#fef2f2', color: '#b91c1c', border: '1px solid #fca5a5' }}>
             {overdueCount} overdue

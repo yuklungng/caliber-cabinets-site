@@ -7,7 +7,8 @@ import { WinLossInsights } from '../components/WinLossInsights.jsx';
 import { VersionTag } from '../components/VersionTag.jsx';
 import { uploadFiles } from '../lib/uploadFiles.js';
 import { FAQ_CATEGORIES, DEFAULT_FAQ_CATEGORY, sortFaqs } from '../lib/faqCategories.js';
-import { PERIOD_OPTIONS, periodRange, loadPeriodChoice, savePeriodChoice, formatRangeLabel, inRange, periodTotals, openReceivables, buildJobs, backlogTiles, TARGET_JOB_SIZE, todayPacific, daysBetween, customerIndex, agingBuckets, AGING_BUCKETS, priceHoldReminders, reconcile } from '../lib/financeLedger.js';
+import { dealInvoiceNumbers, PERIOD_OPTIONS, periodRange, loadPeriodChoice, savePeriodChoice, formatRangeLabel, inRange, periodTotals, openReceivables, buildJobs, backlogTiles, TARGET_JOB_SIZE, todayPacific, daysBetween, customerIndex, agingBuckets, AGING_BUCKETS, priceHoldReminders, reconcile } from '../lib/financeLedger.js';
+import { computeActionItems, compareByMilestone } from '../lib/actionItems.js';
 
 const supabasePublic = (import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY)
   ? createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY)
@@ -137,8 +138,12 @@ const SORT_OPTIONS = [
 ];
 
 const FINANCIAL_SORT_OPTIONS = [
-  { key: 'newest',        label: '↓ Newest' },
-  { key: 'oldest',        label: '↑ Oldest' },
+  { key: 'newest',        label: 'Newest' },
+  { key: 'oldest',        label: 'Oldest' },
+  { key: 'delivery-asc',  label: 'Delivery date: soonest first' },
+  { key: 'delivery-desc', label: 'Delivery date: latest first' },
+  { key: 'install-asc',   label: 'Installation date: soonest first' },
+  { key: 'install-desc',  label: 'Installation date: latest first' },
   { key: 'contract-desc', label: 'Contract High→Low' },
   { key: 'contract-asc',  label: 'Contract Low→High' },
   { key: 'balance-desc',  label: 'Balance High→Low' },
@@ -6785,6 +6790,9 @@ function shortMilestoneDate(dateStr) {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
 }
 
+// QuickBooks numbers are usually plain digits; some are text already, e.g. "Refund #…".
+const invoiceTag = (n) => (/^\d/.test(String(n)) ? `Inv #${n}` : String(n));
+
 // One-line summary of a deal's milestone dates for its card header ("Delivery Oct 20 · Install Oct 27").
 function milestoneSummary(stages) {
   const distinct = (key) => [...new Set((stages ?? []).map((s) => s[key]).filter(Boolean))].sort();
@@ -6815,16 +6823,6 @@ function DueBasisCaption({ stage }) {
   const basis = dueBasis(stage);
   if (!basis) return null;
   return <span style={{ fontSize: '10.5px', color: basis.real ? '#15803d' : '#b45309', fontStyle: basis.real ? 'normal' : 'italic' }}>{basis.text}</span>;
-}
-
-// What a stage is waiting on, for the Action Items text ("delivery Oct 20").
-function milestoneNote(stage) {
-  if (stage.stage === 'production_payment' && stage.delivery_date) return `delivery ${shortMilestoneDate(stage.delivery_date)}`;
-  if (stage.stage === 'final_payment') {
-    if (stage.completion_date) return `substantial completion ${shortMilestoneDate(stage.completion_date)}`;
-    if (stage.install_date) return `install ${shortMilestoneDate(stage.install_date)}`;
-  }
-  return null;
 }
 
 function stagePaymentStatus(stage) {
@@ -7308,110 +7306,12 @@ function PaymentScheduleTable({ deal, isMobile, onRowSaved, onRoomAdded, onRowDe
 }
 
 // ─── Action Items — reminders for Brianna, color-coded by urgency ─────────────
-// One item per unpaid stage. Three cases:
-//  - Not invoiced at all yet → "Send invoice", anchored on est_date (the
-//    original guess of when this stage should be billed).
-//  - Manually invoiced (no QBO link) → "Follow up on payment", anchored on
-//    invoice_date — that's a real event Brianna caused by billing this
-//    specific stage, so it's the right signal for "how long has this been
-//    outstanding."
-//  - QBO-linked → also "Follow up on payment", but anchored on est_date
-//    instead. Once a group is linked, invoice_date is synced identically
-//    across all 3 stages from one shared QuickBooks invoice — it no longer
-//    means "we just billed this stage," so it can't drive urgency without
-//    making every future stage look overdue the moment the first one is
-//    billed. est_date is what actually represents Caliber's 50/45/5 payment
-//    schedule for a linked deal.
-//  - Estimate-linked (progressive invoicing) → each stage has its OWN invoice,
-//    so invoice_date is a real billing event and follows the manual rule.
-// Paid stages never appear here; there's nothing left to act on.
+// Rules (what is overdue vs due soon) live in src/lib/actionItems.js.
 function parseLocalDateAM(dateStr) {
   if (!dateStr) return null;
   const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
   if (!y) return null;
   return new Date(y, m - 1, d);
-}
-
-function computeActionItems(deals) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const items = [];
-
-  for (const deal of deals ?? []) {
-    for (const stage of deal.stages ?? []) {
-      if (stage.paid_date) continue; // done — nothing to act on
-
-      if (!stage.invoice_date) {
-        const est = parseLocalDateAM(stage.est_date);
-        if (!est) continue;
-        const days = Math.round((est - today) / 86400000);
-        const urgency = days < 0 ? 'overdue' : days <= 7 ? 'dueSoon' : 'upcoming';
-        items.push({
-          key: `${stage.id ?? `${deal.hubspot_deal_id}-${stage.stage}`}-invoice`,
-          dealId: deal.hubspot_deal_id,
-          dealName: deal.name,
-          stageLabel: stage.label,
-          amount: stage.amount,
-          milestone: milestoneNote(stage),
-          estimated: dueBasis(stage)?.real === false,
-          urgency,
-          action: 'Send invoice',
-          message: days < 0
-            ? `Invoice was due ${Math.abs(days)} day${Math.abs(days) !== 1 ? 's' : ''} ago`
-            : days === 0
-              ? 'Invoice due today'
-              : `Invoice due in ${days} day${days !== 1 ? 's' : ''}`,
-          sortDate: est,
-        });
-      } else if (stage.qb_invoice_id && !stage.qb_estimate_id) {
-        const est = parseLocalDateAM(stage.est_date);
-        if (!est) continue;
-        const days = Math.round((est - today) / 86400000);
-        const urgency = days < 0 ? 'overdue' : days <= 7 ? 'dueSoon' : 'upcoming';
-        items.push({
-          key: `${stage.id ?? `${deal.hubspot_deal_id}-${stage.stage}`}-followup`,
-          dealId: deal.hubspot_deal_id,
-          dealName: deal.name,
-          stageLabel: stage.label,
-          amount: stage.amount,
-          milestone: milestoneNote(stage),
-          estimated: dueBasis(stage)?.real === false,
-          urgency,
-          action: 'Follow up on payment',
-          message: days < 0
-            ? `Payment was due ${Math.abs(days)} day${Math.abs(days) !== 1 ? 's' : ''} ago`
-            : days === 0
-              ? 'Payment due today'
-              : `Payment due in ${days} day${days !== 1 ? 's' : ''}`,
-          sortDate: est,
-        });
-      } else {
-        const inv = parseLocalDateAM(stage.invoice_date);
-        if (!inv) continue;
-        const daysSince = Math.round((today - inv) / 86400000);
-        const urgency = daysSince > 14 ? 'overdue' : daysSince > 7 ? 'dueSoon' : 'upcoming';
-        items.push({
-          key: `${stage.id ?? `${deal.hubspot_deal_id}-${stage.stage}`}-followup`,
-          dealId: deal.hubspot_deal_id,
-          dealName: deal.name,
-          stageLabel: stage.label,
-          amount: stage.amount,
-          milestone: milestoneNote(stage),
-          estimated: dueBasis(stage)?.real === false,
-          urgency,
-          action: 'Follow up on payment',
-          message: daysSince <= 0
-            ? 'Invoiced today — awaiting payment'
-            : `Invoiced ${daysSince} day${daysSince !== 1 ? 's' : ''} ago — awaiting payment`,
-          sortDate: inv,
-        });
-      }
-    }
-  }
-
-  const order = { overdue: 0, dueSoon: 1, upcoming: 2 };
-  items.sort((a, b) => order[a.urgency] - order[b.urgency] || a.sortDate - b.sortDate);
-  return items;
 }
 
 const URGENCY_STYLE = {
@@ -7428,6 +7328,7 @@ function ActionItemsList({ deals, onSelectDeal }) {
     <div style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '16px 20px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px' }}>
         <span style={{ fontSize: '11px', fontWeight: '800', color: '#78350f', textTransform: 'uppercase', letterSpacing: '0.08em' }}>Action Items</span>
+        <span title="Deposit and production payments are overdue when not paid before the installation date. The final payment is overdue after the substantial completion date. A job with no date set is never marked overdue." style={{ fontSize: '12px', color: '#9ca3af', cursor: 'help' }}>ⓘ</span>
         {overdueCount > 0 && (
           <span style={{ fontSize: '10px', fontWeight: '800', padding: '2px 8px', borderRadius: '999px', background: '#fef2f2', color: '#b91c1c', border: '1px solid #fca5a5' }}>
             {overdueCount} overdue
@@ -7451,10 +7352,10 @@ function ActionItemsList({ deals, onSelectDeal }) {
                 <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: s.dot, marginTop: '5px', flexShrink: 0 }} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <p style={{ margin: '0 0 2px', fontSize: '13px', fontWeight: '700', color: '#111827' }}>
-                    {item.action} — {item.dealName}
+                    {item.action} — {item.dealName}{item.invoiceNumber ? ` · ${invoiceTag(item.invoiceNumber)}` : ''}
                   </p>
                   <p style={{ margin: 0, fontSize: '12px', color: s.text }}>
-                    {item.stageLabel} ({formatMoney(item.amount)}) · {item.message}{item.milestone ? ` · ${item.milestone}` : ''}{item.estimated ? ' · estimated date' : ''}
+                    {item.stageLabel} ({formatMoney(item.amount)}) · {item.message}{item.note ? ` · ${item.note}` : ''}
                   </p>
                 </div>
                 <span style={{ fontSize: '9px', fontWeight: '800', color: s.text, textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap', marginTop: '3px' }}>
@@ -8104,18 +8005,27 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
     || (d.stages ?? []).some((s) => inRange(s.invoice_date, range) || inRange(s.paid_date, range)
       || (s.qb_invoice_id && inRange(ledgerInvoiceDates.get(String(s.qb_invoice_id)), range)));
   const [showAllDeals, setShowAllDeals] = useState(false);
+  const invoicesByDeal = dealInvoiceNumbers(ledger, deals);
+  // Sorting by a job date lists every job: the period filter would hide upcoming deliveries.
+  const sortedByJobDate = /^(delivery|install)-/.test(sortKey);
+  const query = searchQuery.trim().toLowerCase();
 
   // Search + sort don't touch the totals above (those stay whole-book figures,
   // same as the Leads KPI cards) — they only affect which deals are listed below.
   const filteredDeals = deals
-    .filter((d) => showAllDeals || searchQuery.trim() || dealActiveInPeriod(d))
-    .filter((d) => !searchQuery.trim() || d.name.toLowerCase().includes(searchQuery.trim().toLowerCase()))
+    .filter((d) => showAllDeals || sortedByJobDate || query || dealActiveInPeriod(d))
+    .filter((d) => !query || d.name.toLowerCase().includes(query)
+      || (invoicesByDeal.get(d.hubspot_deal_id) ?? []).some((i) => i.doc.toLowerCase().includes(query.replace(/^#/, ''))))
     .slice()
     .sort((a, b) => {
       if (sortKey === 'newest' || sortKey === 'oldest') {
         const ta = new Date(a.closed_at).getTime() || 0;
         const tb = new Date(b.closed_at).getTime() || 0;
         return sortKey === 'newest' ? tb - ta : ta - tb;
+      }
+      if (sortedByJobDate) {
+        const [field, dir] = sortKey.split('-');
+        return compareByMilestone(a, b, `${field}_date`, dir === 'desc');
       }
       if (sortKey === 'contract-desc' || sortKey === 'contract-asc') {
         return sortKey === 'contract-desc' ? b.contract_amount - a.contract_amount : a.contract_amount - b.contract_amount;
@@ -8251,23 +8161,21 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
           <div style={{ flex: 1, minWidth: '200px' }}>
             <input
               type="search"
-              placeholder="Search by deal name…"
+              placeholder="Search by deal name or invoice #…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               style={{ width: '100%', padding: '7px 12px', border: '1px solid #e5e7eb', borderRadius: '6px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }}
             />
           </div>
 
-          <button
-            onClick={() => setSortKey((k) => {
-              const idx = FINANCIAL_SORT_OPTIONS.findIndex((o) => o.key === k);
-              return FINANCIAL_SORT_OPTIONS[(idx + 1) % FINANCIAL_SORT_OPTIONS.length].key;
-            })}
-            title={`Sort: ${FINANCIAL_SORT_OPTIONS.find((o) => o.key === sortKey)?.label} — click to cycle`}
-            style={{ padding: '7px 12px', border: '1px solid #e5e7eb', borderRadius: '6px', background: '#fff', fontSize: '13px', color: '#374151', cursor: 'pointer', fontWeight: '600', flexShrink: 0, whiteSpace: 'nowrap' }}
+          <select
+            aria-label="Sort deals"
+            value={sortKey}
+            onChange={(e) => setSortKey(e.target.value)}
+            style={{ padding: '7px 12px', border: '1px solid #e5e7eb', borderRadius: '6px', background: '#fff', fontSize: '13px', color: '#374151', cursor: 'pointer', fontWeight: '600', flexShrink: 0 }}
           >
-            {FINANCIAL_SORT_OPTIONS.find((o) => o.key === sortKey)?.label ?? 'Sort'}
-          </button>
+            {FINANCIAL_SORT_OPTIONS.map((o) => <option key={o.key} value={o.key}>Sort: {o.label}</option>)}
+          </select>
 
           <button onClick={handleReset} style={{ padding: '7px 14px', border: '1px solid #e5e7eb', borderRadius: '6px', background: '#fff', fontSize: '13px', color: '#374151', cursor: 'pointer', fontWeight: '600' }}>
             Reset
@@ -8286,8 +8194,8 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
 
       {deals.length > 0 && (
         <p style={{ margin: '0 0 12px', fontSize: '13px', color: '#9ca3af' }}>
-          {filteredDeals.length} deal{filteredDeals.length !== 1 ? 's' : ''}{searchQuery.trim() ? ' (filtered)' : (showAllDeals || periodChoice.key === 'all' ? '' : ' won, invoiced or paid in this period')}
-          {periodChoice.key !== 'all' && !searchQuery.trim() && (
+          {filteredDeals.length} deal{filteredDeals.length !== 1 ? 's' : ''}{searchQuery.trim() ? ' (filtered)' : (sortedByJobDate ? ' (all jobs, any period)' : showAllDeals || periodChoice.key === 'all' ? '' : ' won, invoiced or paid in this period')}
+          {periodChoice.key !== 'all' && !searchQuery.trim() && !sortedByJobDate && (
             <button onClick={() => setShowAllDeals((v) => !v)} style={{ marginLeft: '8px', background: 'none', border: 0, color: '#78350f', cursor: 'pointer', textDecoration: 'underline', fontSize: '13px', padding: 0 }}>
               {showAllDeals ? 'Only this period' : `Show all ${deals.length}`}
             </button>
@@ -8315,7 +8223,18 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
                   style={{ padding: '16px 20px', cursor: 'pointer', display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1.5fr 1fr 1fr 1fr 90px', gap: '10px', alignItems: 'center' }}
                 >
                   <div>
-                    <p style={{ margin: 0, fontSize: '14px', fontWeight: '700', color: '#111827' }}>{d.name}</p>
+                    <p style={{ margin: 0, fontSize: '14px', fontWeight: '700', color: '#111827' }}>
+                      {d.name}
+                      {(invoicesByDeal.get(d.hubspot_deal_id) ?? []).map((i) => (
+                        <span
+                          key={i.id}
+                          title={i.linked ? 'QuickBooks invoice linked to this job' : 'Found in QuickBooks by customer name. Open the job and link it to track its payments here.'}
+                          style={{ display: 'inline-block', marginLeft: '6px', padding: '1px 6px', borderRadius: '5px', fontSize: '11px', fontWeight: '700', whiteSpace: 'nowrap', background: i.linked ? '#f0fdfa' : '#fff', color: i.linked ? '#0f766e' : '#6b7280', border: i.linked ? '1px solid #99f6e4' : '1px dashed #9ca3af' }}
+                        >
+                          {invoiceTag(i.doc)}{i.linked ? '' : ' · not linked'}
+                        </span>
+                      ))}
+                    </p>
                     <p style={{ margin: '2px 0 0', fontSize: '12px', color: '#9ca3af' }}>Closed {formatDate(d.closed_at)}</p>
                     {milestoneSummary(d.stages) && <p style={{ margin: '3px 0 0', fontSize: '11.5px', fontWeight: '600', color: '#92400e' }}>{milestoneSummary(d.stages)}</p>}
                   </div>

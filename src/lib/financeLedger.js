@@ -367,6 +367,47 @@ export function priceHoldReminders(pendingJobs, today = todayPacific()) {
 // ─── Reconciliation: portal open balance vs QuickBooks (item 2) ──────────────
 const normName = (s) => String(s ?? '').toLowerCase().replace(/\(.*?\)/g, ' ').replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 1);
 
+function matchCustomerByName(name, customers) {
+  const words = normName(name);
+  return customers.find((c) => { const cw = normName(c.name); return words.length > 0 && words.every((w) => cw.includes(w)); })
+    ?? customers.find((c) => { const cw = normName(c.name); return words.length > 1 && words.filter((w) => cw.includes(w)).length >= 2; })
+    ?? null;
+}
+
+/**
+ * Invoice numbers to show beside each deal's name: Map(dealId → [{ id, doc, linked }]).
+ * Linked invoices come from the payment schedule. A deal with an unlinked room also lists that
+ * customer's other QuickBooks invoices dated from 30 days before the deal closed, as not linked.
+ */
+export function dealInvoiceNumbers(ledger, deals) {
+  const out = new Map();
+  const taken = new Set();
+  for (const d of deals ?? []) {
+    const list = new Map();
+    for (const s of d.stages ?? []) {
+      if (!s.qb_invoice_id) continue;
+      const id = String(s.qb_invoice_id);
+      taken.add(id);
+      list.set(id, { id, doc: String(s.qb_invoice_number ?? id), linked: true });
+    }
+    out.set(d.hubspot_deal_id, [...list.values()]);
+  }
+  if (!ledger?.invoices) return out;
+  const cust = customerIndex(ledger);
+  const customers = (ledger.customers ?? []).filter((c) => !c.parentId);
+  for (const d of deals ?? []) {
+    if (!d.closed_at || !(d.stages ?? []).some((s) => !s.qb_invoice_id && !s.qb_estimate_id)) continue;
+    const hit = matchCustomerByName(d.name, customers);
+    if (!hit) continue;
+    for (const inv of ledger.invoices) {
+      if (inv.voided || taken.has(inv.id) || !inv.txnDate || cust.root(inv.customerId) !== hit.id) continue;
+      if (daysBetween(inv.txnDate, String(d.closed_at)) > 30) continue;
+      out.get(d.hubspot_deal_id).push({ id: inv.id, doc: String(inv.doc ?? inv.id), linked: false });
+    }
+  }
+  return out;
+}
+
 /**
  * One row per QuickBooks parent customer (sub-customers and Projects rolled up), joined to the
  * Closed Won deals linked to that customer. Deals linked to nothing are matched by name (inferred)
@@ -403,9 +444,7 @@ export function reconcile(ledger, deals, live = null) {
     let rootId = [...linked][0] ?? null;
     let inferred = false;
     if (!rootId) {
-      const words = normName(d.name);
-      const hit = customers.find((c) => { const cw = normName(c.name); return words.length > 0 && words.every((w) => cw.includes(w)); })
-        ?? customers.find((c) => { const cw = normName(c.name); return words.length > 1 && words.filter((w) => cw.includes(w)).length >= 2; });
+      const hit = matchCustomerByName(d.name, customers);
       if (hit) { rootId = hit.id; inferred = true; }
     }
     const r = row(rootId ?? `deal:${d.hubspot_deal_id}`);

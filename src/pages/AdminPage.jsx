@@ -8,7 +8,7 @@ import { VersionTag } from '../components/VersionTag.jsx';
 import { uploadFiles } from '../lib/uploadFiles.js';
 import { FAQ_CATEGORIES, DEFAULT_FAQ_CATEGORY, sortFaqs } from '../lib/faqCategories.js';
 import { dealInvoiceNumbers, PERIOD_OPTIONS, periodRange, loadPeriodChoice, savePeriodChoice, formatRangeLabel, inRange, periodTotals, openReceivables, buildJobs, backlogTiles, TARGET_JOB_SIZE, todayPacific, daysBetween, customerIndex, agingBuckets, AGING_BUCKETS, priceHoldReminders, reconcile } from '../lib/financeLedger.js';
-import { computeActionItems, compareByMilestone } from '../lib/actionItems.js';
+import { computeActionItems, compareByMilestone, roomDates } from '../lib/actionItems.js';
 
 const supabasePublic = (import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY)
   ? createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY)
@@ -7560,8 +7560,10 @@ function NeedsDatesPanel({ deals, canEdit, onSaved, onSelectDeal }) {
   const inProduction = (g) => !!(g.prod && (g.prod.delivery_date || g.prod.paid_date || g.prod.qb_paid_amount > 0
     || (g.prod.invoice_date && (!g.prod.qb_invoice_id || g.prod.qb_invoice_id !== g.dep?.qb_invoice_id))));
   const finished = (g) => !!(g.fin.paid_date || g.fin.completion_date);
-  const noInstall = groups.filter((g) => !finished(g) && (depositPaid(g) || inProduction(g)) && !g.fin.install_date && !g.fin.completion_signed);
-  const noFinal = groups.filter((g) => g.fin.install_date && g.fin.install_date < today && !g.fin.completion_date && !g.fin.completion_signed);
+  // A room with no date of its own uses the one set on the deal's other rooms, as Action Items does.
+  const jobDates = (g) => roomDates(g.deal, g.room ?? '');
+  const noInstall = groups.filter((g) => !finished(g) && (depositPaid(g) || inProduction(g)) && !jobDates(g).install && !g.fin.completion_signed);
+  const noFinal = groups.filter((g) => g.fin.install_date && g.fin.install_date < today && !jobDates(g).completion && !g.fin.completion_signed);
   const rowsFor = (list, reason) => list.map((g) => (
     <tr key={`${reason}-${g.deal.hubspot_deal_id}-${g.room}`}>
       <td style={finTd}><button onClick={() => onSelectDeal(g.deal.hubspot_deal_id)} style={{ background: 'none', border: 0, padding: 0, color: '#78350f', fontWeight: '700', cursor: 'pointer', fontSize: '12.5px', textAlign: 'left' }}>{g.deal.name}{g.room ? ` (${g.room})` : ''}</button></td>
@@ -7572,7 +7574,7 @@ function NeedsDatesPanel({ deals, canEdit, onSaved, onSelectDeal }) {
   const count = noInstall.length + noFinal.length;
   return (
     <FinSection title="Needs dates" badge={count || null} tone={count ? 'warn' : 'default'} defaultOpen={count > 0}>
-      <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#6b7280' }}>Jobs with the deposit paid or in production but no install date, and jobs past their install date with no final (completion) date. Dates save as soon as you pick them. As of today.</p>
+      <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#6b7280' }}>Jobs with the deposit paid or in production but no install date, and jobs past their install date with no final (completion) date. A room with no dates uses the ones set on the job’s other rooms. Dates save as soon as you pick them. As of today.</p>
       <FinTable head={['Job', 'Missing', 'Dates']} empty="Every active job has its dates.">{[...rowsFor(noInstall, 'install'), ...rowsFor(noFinal, 'final')]}</FinTable>
     </FinSection>
   );

@@ -24,7 +24,7 @@ const short = (d, today) => d.toLocaleDateString('en-US', { month: 'short', day:
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 /** Dates for one room. A room with no date of its own uses the latest one set on the deal's other rooms. */
-function roomDates(deal, room) {
+export function roomDates(deal, room) {
   const pick = (key) => {
     const all = (deal.stages ?? []).filter((s) => s[key]);
     const own = all.filter((s) => (s.room ?? '') === room);

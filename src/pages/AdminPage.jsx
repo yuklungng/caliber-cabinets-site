@@ -7328,7 +7328,7 @@ function ActionItemsList({ deals, onSelectDeal }) {
     <div style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '16px 20px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px' }}>
         <span style={{ fontSize: '11px', fontWeight: '800', color: '#78350f', textTransform: 'uppercase', letterSpacing: '0.08em' }}>Action Items</span>
-        <span title="Deposit and production payments are overdue when not paid before the installation date. The final payment is overdue after the substantial completion date. A job with no date set is never marked overdue." style={{ fontSize: '12px', color: '#9ca3af', cursor: 'help' }}>ⓘ</span>
+        <span title="A deposit is overdue 14 days after its invoice, because the project does not start until it is paid. The production payment is overdue when not paid before the installation date. The final payment is overdue after the substantial completion date. Without those dates, production and final payments are never marked overdue." style={{ fontSize: '12px', color: '#9ca3af', cursor: 'help' }}>ⓘ</span>
         {overdueCount > 0 && (
           <span style={{ fontSize: '10px', fontWeight: '800', padding: '2px 8px', borderRadius: '999px', background: '#fef2f2', color: '#b91c1c', border: '1px solid #fca5a5' }}>
             {overdueCount} overdue
@@ -7417,10 +7417,10 @@ function FinancialPeriodTiles({ ledger, deals, range, isMobile }) {
   const tiles = [
     { label: 'Deals won', value: formatMoney(won), sub: `${wonInPeriod.length} deal${wonInPeriod.length === 1 ? '' : 's'}`, tip: 'Contract value (HubSpot Quote Amount) of deals that moved to Closed Won in this period, by the HubSpot close date.' },
     hasLedger
-      ? { label: 'Invoiced', value: formatMoney(t.invoiced), color: '#b45309', sub: `${t.invoiceCount} invoice${t.invoiceCount === 1 ? '' : 's'}${t.invoicedTax ? ` · ${formatMoney(t.invoiced - t.invoicedTax)} before tax` : ''}`, tip: `QuickBooks invoices dated in this period (invoice date), totals including any sales tax. Voided invoices excluded.${t.creditMemos ? ` Credit memos in the period: ${formatMoney(t.creditMemos)} (not subtracted).` : ''}${t.salesReceipts ? ` Sales receipts: ${formatMoney(t.salesReceipts)} (not included).` : ''}` }
+      ? { label: 'Invoiced', value: formatMoney(t.invoiced), color: '#b45309', sub: `${t.invoiceCount} invoice${t.invoiceCount === 1 ? '' : 's'}${t.invoicedTax ? ` · ${formatMoney(t.invoiced - t.invoicedTax)} before tax` : ''}`, tip: `QuickBooks invoices dated in this period (invoice date), totals including any sales tax. Voided invoices excluded.${t.refundedInvoices ? ` Refunded and re-billed invoices also excluded: ${formatMoney(t.refundedInvoices)}.` : ''}${t.creditMemos ? ` Credit memos in the period: ${formatMoney(t.creditMemos)} (not subtracted).` : ''}${t.salesReceipts ? ` Sales receipts: ${formatMoney(t.salesReceipts)} (not included).` : ''}` }
       : { label: 'Invoiced', value: formatMoney(fbInvoiced), color: '#b45309', tip: 'QuickBooks is not connected: payment stages whose invoice date is in this period.' },
     hasLedger
-      ? { label: 'Collected', value: formatMoney(t.collected), color: '#15803d', sub: `${t.paymentCount} payment${t.paymentCount === 1 ? '' : 's'}`, tip: `QuickBooks customer payments dated in this period (payment date), including any amount not yet applied to an invoice.${t.refunds ? ` Refunds in the period: ${formatMoney(t.refunds)} (not subtracted).` : ''}` }
+      ? { label: 'Collected', value: formatMoney(t.collected), color: '#15803d', sub: `${t.paymentCount} payment${t.paymentCount === 1 ? '' : 's'}${t.refunds ? ` · after ${formatMoney(t.refunds)} refunded` : ''}`, tip: `QuickBooks customer payments dated in this period (payment date), including any amount not yet applied to an invoice.${t.refunds ? ` Refunds dated in the period are subtracted: ${formatMoney(t.refunds)}.` : ''}` }
       : { label: 'Collected', value: formatMoney(fbReceived), color: '#15803d', tip: 'QuickBooks is not connected: payment stages whose paid date is in this period.' },
     hasLedger
       ? { label: 'Estimates', value: formatMoney(t.estimated), sub: `${t.estimateCount} estimate${t.estimateCount === 1 ? '' : 's'}`, tip: 'QuickBooks estimates dated in this period (estimate date), any status.' }
@@ -7468,7 +7468,7 @@ function QbReportCheck({ range, ledger }) {
       {state.error && <span style={{ marginLeft: '8px', color: '#b91c1c' }}>{state.error}</span>}
       {state.data && (
         <ul style={{ margin: '8px 0 0', paddingLeft: '18px', lineHeight: 1.6 }}>
-          {line('Invoiced before tax − credit memos vs. Sales by Customer Summary (accrual)', t.invoiced - t.invoicedTax - t.creditMemos + t.salesReceipts, state.data.salesByCustomer)}
+          {line('Invoiced before tax − credit memos − refunds vs. Sales by Customer Summary (accrual)', t.invoiced + t.refundedInvoices - t.invoicedTax - t.creditMemos - t.refunds + t.salesReceipts, state.data.salesByCustomer)}
           {line('Collected vs. Profit & Loss income, cash basis', t.collected, state.data.cashBasisIncome)}
           <li style={{ listStyle: 'none', marginLeft: '-18px', color: '#9ca3af' }}>Cash-basis income can also include deposits not recorded as customer payments, so a small gap there is expected.</li>
         </ul>

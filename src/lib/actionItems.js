@@ -1,9 +1,11 @@
 // Action Items on the Financial tab: one reminder per unpaid stage.
 //
 // What counts as OVERDUE (Mike, 2026-12-23) follows the job's own dates, not the invoice date:
-//  - Initial Deposit / Production Payment: not paid by the installation date.
+//  - Initial Deposit: unpaid more than 14 days after its invoice (or its invoice was never sent by the
+//    Est. Date). Caliber does not start a project until the deposit is paid.
+//  - Production Payment: not paid by the installation date.
 //  - Final Payment: still unpaid after the substantial completion date.
-// With no such date set, a stage is never overdue; the reminder asks for the date instead.
+// With no installation / completion date set, those two are never overdue; the reminder asks for the date instead.
 // The Est. Date (3 weeks before delivery for Production) or, for a stage with its own invoice,
 // invoice date + 14 days only decides when a stage moves from Upcoming to Due Soon.
 const DAY = 86400000;
@@ -43,12 +45,15 @@ export function computeActionItems(deals, now = new Date()) {
       const isFinal = stage.stage === 'final_payment';
       const isDeposit = stage.stage === 'initial_deposit';
       const { delivery, install, completion } = roomDates(deal, stage.room ?? '');
-      const deadline = isFinal ? completion : install;
-      const overdue = !!deadline && (isFinal ? daysTo(deadline) < 0 : daysTo(deadline) <= 0);
+      const invoicedOn = parseLocalDate(stage.invoice_date);
+      const deadline = isFinal ? completion
+        : isDeposit ? (invoicedOn ? addDays(invoicedOn, FOLLOW_UP_DAYS) : parseLocalDate(stage.est_date))
+          : install;
+      const overdue = !!deadline && (stage.stage === 'production_payment' ? daysTo(deadline) <= 0 : daysTo(deadline) < 0);
 
       // One QuickBooks invoice shared by all three stages: its date says nothing about this stage.
       const sharedInvoice = !!stage.qb_invoice_id && !stage.qb_estimate_id;
-      const ownInvoiceDate = stage.invoice_date && (!sharedInvoice || (isDeposit && !stage.est_date)) ? parseLocalDate(stage.invoice_date) : null;
+      const ownInvoiceDate = !sharedInvoice || isDeposit ? invoicedOn : null;
       const derived = isFinal ? (completion ?? install) : isDeposit ? null : addDays(delivery, -21);
       const remindOn = ownInvoiceDate ? addDays(ownInvoiceDate, FOLLOW_UP_DAYS) : (parseLocalDate(stage.est_date) ?? derived ?? deadline);
       if (!remindOn) continue;
@@ -59,7 +64,9 @@ export function computeActionItems(deals, now = new Date()) {
 
       const billed = !!stage.invoice_date;
       let message;
-      if (overdue) message = isFinal ? `Not paid by substantial completion (${short(deadline, today)})` : `Not paid before installation (${short(deadline, today)})`;
+      if (overdue && isDeposit) {
+        message = billed ? `Deposit unpaid ${plural(-daysTo(invoicedOn), 'day')} after invoicing, project on hold until paid` : `Deposit invoice was due ${short(deadline, today)}`;
+      } else if (overdue) message = isFinal ? `Not paid by substantial completion (${short(deadline, today)})` : `Not paid before installation (${short(deadline, today)})`;
       else if (ownInvoiceDate) {
         const since = -daysTo(ownInvoiceDate);
         message = since <= 0 ? 'Invoiced today, awaiting payment' : `Invoiced ${plural(since, 'day')} ago, awaiting payment`;
@@ -68,7 +75,7 @@ export function computeActionItems(deals, now = new Date()) {
       else message = `${billed ? 'Payment' : 'Invoice'} due in ${plural(days, 'day')}`;
 
       let note = null;
-      if (!overdue) {
+      if (!overdue && !isDeposit) {
         if (deadline) note = `${isFinal ? 'substantial completion' : 'installation'} ${short(deadline, today)}`;
         else note = isFinal ? 'no completion date set' : 'no installation date set';
       }

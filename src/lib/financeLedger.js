@@ -75,7 +75,9 @@ const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 /** Period totals straight from QuickBooks transaction dates. */
 export function periodTotals(ledger, range) {
-  const invoices = (ledger?.invoices ?? []).filter((i) => !i.voided && inRange(i.txnDate, range));
+  const allInvoices = (ledger?.invoices ?? []).filter((i) => !i.voided && inRange(i.txnDate, range));
+  // An invoice whose payment was refunded and billed again would count the same money twice.
+  const invoices = allInvoices.filter((i) => !i.refunded);
   const payments = (ledger?.payments ?? []).filter((p) => inRange(p.txnDate, range));
   const receipts = (ledger?.salesReceipts ?? []).filter((r) => inRange(r.txnDate, range));
   const credits = (ledger?.creditMemos ?? []).filter((c) => inRange(c.txnDate, range));
@@ -89,7 +91,8 @@ export function periodTotals(ledger, range) {
     salesReceipts: sum(receipts),
     creditMemos: sum(credits),
     refunds: sum(refunds),
-    collected: sum(payments),
+    refundedInvoices: sum(allInvoices.filter((i) => i.refunded)),
+    collected: round2(sum(payments) - sum(refunds)), // money refunded is not money collected
     paymentCount: payments.length,
     estimated: sum(estimates),
     estimateCount: estimates.length,
@@ -167,7 +170,7 @@ export const STALE_ACCEPTED_DAYS = 180;
 export function buildJobs(ledger, deals = [], today = todayPacific()) {
   if (!ledger?.invoices) return { jobs: [], declined: [], pending: [], stale: [] };
   const cust = customerIndex(ledger);
-  const invById = new Map(ledger.invoices.filter((i) => !i.voided).map((i) => [i.id, i]));
+  const invById = new Map(ledger.invoices.filter((i) => !i.voided && !i.refunded).map((i) => [i.id, i]));
 
   // Portal links: QuickBooks invoice / estimate → HubSpot deal (and its milestone dates).
   const dealByInvoice = new Map();
@@ -400,7 +403,7 @@ export function dealInvoiceNumbers(ledger, deals) {
     const hit = matchCustomerByName(d.name, customers);
     if (!hit) continue;
     for (const inv of ledger.invoices) {
-      if (inv.voided || taken.has(inv.id) || !inv.txnDate || cust.root(inv.customerId) !== hit.id) continue;
+      if (inv.voided || inv.refunded || taken.has(inv.id) || !inv.txnDate || cust.root(inv.customerId) !== hit.id) continue;
       if (daysBetween(inv.txnDate, String(d.closed_at)) > 30) continue;
       out.get(d.hubspot_deal_id).push({ id: inv.id, doc: String(inv.doc ?? inv.id), linked: false });
     }

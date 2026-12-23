@@ -359,3 +359,9 @@ export async function qbGetInvoicesForCustomer(customerId) {
 export async function qbGetPaymentsForCustomer(customerId) {
   return qbQuery(`SELECT * FROM Payment WHERE CustomerRef = '${customerId}' ORDERBY TxnDate ASC MAXRESULTS 200`, 'Payment');
 }
+
+/**
+ * Caliber renames an invoice "Refund #<refund id>" when its payment was refunded and the customer was
+ * billed again on a new invoice. Such an invoice is backed out everywhere in the portal.
+ */
+export const isRefundedInvoiceNumber = (docNumber) => /^refund\b/i.test(String(docNumber ?? '').trim());

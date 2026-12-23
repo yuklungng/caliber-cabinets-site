@@ -1,4 +1,4 @@
-import { qbFetch, qbQuery } from './quickbooks.js';
+import { qbFetch, qbQuery, isRefundedInvoiceNumber } from './quickbooks.js';
 
 /**
  * Read-only mirror of QuickBooks sales transactions in Supabase (tables qb_txn,
@@ -189,7 +189,7 @@ export async function readLedger(supabase) {
     const base = { id: r.id, doc: r.doc_number, customerId: r.customer_id, customerName: r.customer_name, txnDate: r.txn_date, total: num(r.total) };
     if (r.txn_type === 'Invoice') {
       const voided = num(r.total) === 0 && /void/i.test(e.PrivateNote ?? '');
-      out.invoices.push({ ...base, dueDate: r.due_date, balance: num(r.balance), tax: num(e.TotalTax ?? e.TxnTaxDetail?.TotalTax), voided, estimateIds: linkedIds(e, 'Estimate') });
+      out.invoices.push({ ...base, dueDate: r.due_date, balance: num(r.balance), tax: num(e.TotalTax ?? e.TxnTaxDetail?.TotalTax), voided, refunded: isRefundedInvoiceNumber(r.doc_number), estimateIds: linkedIds(e, 'Estimate') });
     } else if (r.txn_type === 'Payment') {
       const applied = [];
       for (const line of e.Line ?? []) {

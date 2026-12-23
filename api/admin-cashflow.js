@@ -2,7 +2,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { batchGetDealStages, createDealNote, getAllPipelineDeals } from './_lib/hubspot.js';
 import { checkAuth } from './_lib/auth.js';
-import { startConnect, completeConnect, getConnectionStatus, disconnect as qbDisconnect, qbQuery, qbGetInvoice, qbGetEstimate, qbGetInvoicesForCustomer, qbGetPaymentsForCustomer } from './_lib/quickbooks.js';
+import { startConnect, completeConnect, getConnectionStatus, disconnect as qbDisconnect, qbQuery, qbGetInvoice, qbGetEstimate, qbGetInvoicesForCustomer, qbGetPaymentsForCustomer, isRefundedInvoiceNumber } from './_lib/quickbooks.js';
 import { syncLedger, readLedger, reportCheck, liveCustomerBalances } from './_lib/qbo-ledger.js';
 
 // QuickBooks connection actions (qb-status/qb-connect/qb-disconnect) and the
@@ -290,11 +290,13 @@ async function syncRoomGroupFromEstimate(supabase, { hubspot_deal_id, room, qb_e
   const linkedIds = (estimate.LinkedTxn ?? []).filter((t) => t.TxnType === 'Invoice').map((t) => t.TxnId);
   const invoicesById = new Map();
   let payments = [];
+  let customerInvoices = [];
   if (customerId) {
-    const [customerInvoices, allPayments] = await Promise.all([
+    const [allInvoices, allPayments] = await Promise.all([
       qbGetInvoicesForCustomer(customerId),
       qbGetPaymentsForCustomer(customerId),
     ]);
+    customerInvoices = allInvoices ?? [];
     for (const inv of customerInvoices) {
       const fromEstimate = (inv.LinkedTxn ?? []).some((t) => t.TxnType === 'Estimate' && t.TxnId === estimate.Id);
       if (fromEstimate || linkedIds.includes(inv.Id)) invoicesById.set(inv.Id, inv);
@@ -304,14 +306,28 @@ async function syncRoomGroupFromEstimate(supabase, { hubspot_deal_id, room, qb_e
   for (const id of linkedIds) {
     if (!invoicesById.has(id)) invoicesById.set(id, await qbGetInvoice(id));
   }
+  const { data: dealRows, error: dealRowsErr } = await supabase
+    .from('payment_schedule').select('*').eq('hubspot_deal_id', hubspot_deal_id);
+  if (dealRowsErr) throw dealRowsErr;
+
+  // A refunded invoice (renamed "Refund #…") is backed out. Its replacement is usually typed in by hand
+  // with no link to the estimate: take the customer's unlinked invoice for the same amount instead.
+  const usedElsewhere = new Set((dealRows ?? []).filter((r) => (r.room ?? null) !== (room ?? null)).map((r) => r.qb_invoice_id).filter(Boolean));
+  for (const old of [...invoicesById.values()]) {
+    if (!old || !isRefundedInvoiceNumber(old.DocNumber)) continue;
+    invoicesById.delete(old.Id);
+    const replacement = customerInvoices.find((inv) => !invoicesById.has(inv.Id) && !usedElsewhere.has(inv.Id)
+      && !isRefundedInvoiceNumber(inv.DocNumber)
+      && !(inv.LinkedTxn ?? []).some((t) => t.TxnType === 'Estimate')
+      && String(inv.TxnDate) >= String(old.TxnDate)
+      && Math.abs(Number(inv.TotalAmt) - Number(old.TotalAmt)) < 0.01);
+    if (replacement) invoicesById.set(replacement.Id, replacement);
+  }
   // Voided invoices come back with a zero total; they aren't a billing stage.
   const invoices = [...invoicesById.values()]
     .filter((inv) => inv && (Number(inv.TotalAmt) || 0) > 0)
     .sort((a, b) => String(a.TxnDate ?? '').localeCompare(String(b.TxnDate ?? '')) || Number(a.Id) - Number(b.Id));
 
-  const { data: dealRows, error: dealRowsErr } = await supabase
-    .from('payment_schedule').select('*').eq('hubspot_deal_id', hubspot_deal_id);
-  if (dealRowsErr) throw dealRowsErr;
   const rows = (dealRows ?? [])
     .filter((r) => (r.room ?? null) === (room ?? null))
     .sort((a, b) => STAGE_ORDER.indexOf(a.stage) - STAGE_ORDER.indexOf(b.stage));

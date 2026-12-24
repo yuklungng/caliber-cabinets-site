@@ -297,7 +297,7 @@ const chunk = (a, n) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) =
 export async function readRawRows(supabase, rawTable, sheetKey) {
   const out = [];
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase.from(rawTable).select('row_id, raw, removed_at')
+    const { data, error } = await supabase.from(rawTable).select('row_id, raw, first_seen_at, last_seen_at, removed_at')
       .eq('sheet_key', sheetKey).order('row_number').range(from, from + 999);
     if (error) throw new Error(`${rawTable}: ${error.message}`);
     out.push(...data);

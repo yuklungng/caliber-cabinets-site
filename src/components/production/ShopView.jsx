@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { STATIONS, activeJobs, applyTick, byInstallDate, hardwareReceived, jobStations, nextVisit, stationCounts } from './shopStages.js';
+import { STATIONS, WOOD, activeJobs, applyTick, byInstallDate, hardwareReceived, jobStations, nextVisit, stationCounts } from './shopStages.js';
 import { todayIso, weekDays } from './weekSchedule.js';
 import { StationIcon } from './shopIcons.jsx';
 import { openCapturePhoto, openPhoto } from './captureLib.js';
@@ -161,7 +161,7 @@ function JobDetail({ job, onBack, onStep }) {
     const naOn = Boolean(st.na?.on);
     const main = pill({
       name: st.name, label: st.label, done: st.done && !naOn,
-      off: naOn ? 'Marked N/A. Tap N/A to undo it.' : st.passed ? 'Counted as done: a later step is ticked' : st.done ? (st.canUndo ? null : undoOff) : wait,
+      off: naOn ? 'Marked N/A. Tap N/A to undo it.' : st.passed ? (st.name === WOOD && !st.undoFirst ? 'Counted as done: the materials are here' : 'Counted as done: a later step is ticked') : st.done ? (st.canUndo ? null : undoOff) : wait,
     });
     if (!st.na) return main;
     const na = !naOn && st.done ? null : pill({ name: st.na.name, label: 'N/A', done: naOn, off: naOn ? (st.canUndo ? null : undoOff) : wait });

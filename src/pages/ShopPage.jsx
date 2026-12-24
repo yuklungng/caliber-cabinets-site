@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import ShopTouch from '../components/production/ShopTouch.jsx';
-import { applyItem, applyOrder, applyTick } from '../components/production/shopStages.js';
+import { applyItem, applyOrder, applyTick, orderSeen } from '../components/production/shopStages.js';
 import { todayIso } from '../components/production/weekSchedule.js';
 import { restorePreviewSignIn } from '../lib/signedOut.js';
 
@@ -12,6 +12,7 @@ const TOKEN_KEY = 'shop_token';
 const API = '/api/admin-settings?resource=production&action=';
 const REFRESH_MS = 2 * 60_000;
 const TIMEOUT_MS = 12_000; // a stalled Wi-Fi must not leave a tap hanging
+const CHANGED_MS = 12_000; // "Changed. Look again." goes away by itself
 const NEW_VERSION_MS = 12 * 3600_000; // an idle screen reloads itself twice a day, to pick up new versions
 
 /** fetch that gives up after TIMEOUT_MS. */
@@ -69,7 +70,10 @@ export function ShopPage() {
   const [loadedAt, setLoadedAt] = useState(null);
   const [offline, setOffline] = useState(false);
   const [denied, setDenied] = useState('');
-  const [failed, setFailed] = useState(null); // the last tap that was not saved: { job, step | kind | item, label, done, again }
+  // Taps that were not saved, each until it is saved or put away: { key, job, step | kind | item, label, done, again }, or changed:
+  // true for one that was refused because the job had changed (said for a moment only).
+  const [failed, setFailed] = useState([]);
+  const drop = useCallback((key) => setFailed((list) => list.filter((f) => f.key !== key)), []);
   const saves = useRef(0); // goes up with every save, so a list asked for before a save never overwrites it
   const saving = useRef(0);
   const lastTouch = useRef(0);
@@ -138,7 +142,9 @@ export function ShopPage() {
   // on the job's screen, so it still shows after someone has gone back to the board. `apply` puts the answer on the job.
   const send = useCallback(async (action, what, body, apply) => {
     const { job } = what;
-    saving.current += 1; saves.current += 1; setFailed(null);
+    const key = `${job.rowId}|${what.step ?? what.kind ?? what.item}`;
+    const report = (f) => setFailed((list) => [...list.filter((x) => x.key !== key), { ...what, key, ...f }]);
+    saving.current += 1; saves.current += 1; drop(key);
     let reload = false;
     try {
       const r = await timedFetch(API + action, {
@@ -146,25 +152,30 @@ export function ShopPage() {
       });
       if (await signInOver(r)) { signOut(); return false; }
       const d = await r.json().catch(() => ({}));
-      if (r.status === 409 || (r.status === 404 && what.item)) { reload = true; return false; } // changed on another screen: show how it is now
+      if (r.status === 409 || r.status === 404) { // changed on another screen: say so, and show how it is now
+        const mark = Symbol(key);
+        report({ changed: mark }); reload = true;
+        setTimeout(() => setFailed((list) => list.filter((f) => f.changed !== mark)), CHANGED_MS);
+        return false;
+      }
       if (!r.ok || !(d.tick || d.order || d.item)) throw new Error(d.error || `Status ${r.status}`);
       setJobs((list) => list?.map((j) => (j.id === job.id ? apply(j, d) : j)) ?? list);
       return true;
     } catch {
       // It may have reached the server before the answer was lost, so the list is read again.
-      setFailed({ ...what, again: () => send(action, what, body, apply) }); reload = true;
+      report({ again: () => send(action, what, body, apply) }); reload = true;
       return false;
     } finally {
       saving.current -= 1;
       if (reload) load();
     }
-  }, [token, signOut, load]);
+  }, [token, signOut, load, drop]);
   const onStep = (job, step, done, label = step) => send('step-set', { job, step, done, label }, { rowId: job.rowId, step, done }, (j, d) => applyTick(j, step, d.tick));
-  const onHere = (job, kind, done, label) => send('order-arrived', { job, kind, done, label }, { rowId: job.rowId, kind, done }, (j, d) => applyOrder(j, d.order));
+  const onHere = (job, kind, done, label) => send('order-arrived', { job, kind, done, label }, { rowId: job.rowId, kind, done, seen: orderSeen(job.orders.find((o) => o.kind === kind)) }, (j, d) => applyOrder(j, d.order));
   const onItem = (job, item, done) => send('item-tick', { job, item: item.id, done, label: item.text }, { id: item.id, done }, (j, d) => applyItem(j, d.item));
 
   if (!token) return <SignIn onSignedIn={setToken} />;
   if (denied) return <div style={{ padding: '40px', fontSize: '22px', fontFamily: 'system-ui, sans-serif' }}><p>{denied}</p><button type="button" onClick={signOut} style={{ fontSize: '20px', padding: '14px 22px' }}>Sign in again</button></div>;
   return <ShopTouch jobs={jobs} today={today} loadedAt={loadedAt} offline={offline} onStep={onStep} onHere={onHere} onItem={onItem} onRetry={load}
-    failed={failed} onRetrySave={() => failed.again()} onDismiss={() => setFailed(null)} />;
+    failed={failed} onDismiss={drop} />;
 }

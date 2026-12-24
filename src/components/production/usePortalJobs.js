@@ -21,7 +21,7 @@ async function portalCall(action, body) {
 }
 
 /** A new id made here, so that saving the same new line twice cannot add it twice. */
-const newId = () => globalThis.crypto.randomUUID();
+export const newId = () => globalThis.crypto.randomUUID();
 
 /** One save at a time, in order. state: { pending, failed: [{ key, label, error, run }], saved, resets }. */
 function useSaver() {
@@ -60,7 +60,7 @@ function useSaver() {
     idle: useCallback(() => chain.current, []),
     retry: () => state.failed.forEach(save),
     // Gives up on what failed: the fields go back to what is saved.
-    dismiss: () => setState((s) => ({ ...s, failed: [], resets: s.resets + 1 })),
+    dismiss: () => setState((s) => ({ ...s, failed: [], saved: false, resets: s.resets + 1 })),
   };
 }
 
@@ -147,5 +147,8 @@ export default function usePortalJobs({ setData, reload, enabled }) {
     } catch (e) { setReady((r) => ({ ...r, error: `The deal was not linked: ${e.message}` })); } finally { setStarting(null); }
   }
 
-  return { saver, ops, ready, loadReady, starting, start, same, punchImport: (commit) => portalCall('punch-import', commit ? {} : undefined) };
+  // A save whose answer was lost may have reached the database, so giving up on it means asking what is saved now.
+  const dismiss = () => { saver.dismiss(); reload(); };
+
+  return { saver: { ...saver, dismiss }, ops, ready, loadReady, starting, start, same, punchImport: (commit) => portalCall('punch-import', commit ? {} : undefined) };
 }

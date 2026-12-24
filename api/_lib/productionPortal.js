@@ -7,7 +7,8 @@
  *   job-start     POST  { dealId }                     the deal becomes a job in the shop; saying it twice makes one job
  *   job-details   POST  { rowId, changes }             stage, colors, address, people, note
  *   order-save    POST  { rowId, kind, changes }       materials, hardware or doors: ordered, expected, arrived, short, not needed
- *   order-arrived POST  { rowId, kind, done }          "Here" on the touchscreen, and its undo (shop sign-in)
+ *   order-arrived POST  { rowId, kind, done, seen }    "Here" on the touchscreen, and its undo (shop sign-in); seen: how the line
+ *                                                      looked there, so an old screen never answers for something newer
  *   visit-save    POST  { id, rowId | jobLabel, changes, remove }
  *   item-save     POST  { id, rowId | visitId, text, remove }
  *   item-tick     POST  { id, done }                   a punch item done or not (shop sign-in)
@@ -22,7 +23,7 @@ import { dealsOfJobs, datesOf, jobNumbers, readFinance, scheduleIndex } from './
 import { parseSheetDate, readRawRows } from './productionNormalize.js';
 import { stableId } from './productionSync.js';
 import { batchGetDealNames } from './hubspot.js';
-import { ORDER_KINDS, SHOP_ONLY_STEPS, STATIONS, hardwareReceived } from '../../src/components/production/shopStages.js';
+import { ORDER_KINDS, SHOP_ONLY_STEPS, STATIONS, hardwareReceived, orderSeen } from '../../src/components/production/shopStages.js';
 import { shortDealName } from '../../src/components/production/jobRules.js';
 
 const ACTIONS = new Set(['ready', 'job-start', 'job-details', 'order-save', 'order-arrived', 'visit-save', 'item-save', 'item-tick', 'punch-import']);
@@ -31,6 +32,7 @@ export const isPortalAction = (action) => ACTIONS.has(action);
 // ---- Input ----------------------------------------------------------------------------------------------------------
 
 class BadInput extends Error {}
+class Conflict extends Error {}
 const bad = (message) => { throw new BadInput(message); };
 const isId = (v) => typeof v === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -116,16 +118,21 @@ export function sheetLine(kind, job) {
   const orders = job.hardware ?? [];
   const last = (list) => list.filter(Boolean).sort().pop() ?? null;
   const here = orders.length > 0 && orders.every(hardwareReceived);
-  return { ...line, ordered: orders.length > 0, orderedOn: last(orders.map((o) => o.orderedOn ?? o.captured?.at?.slice(0, 10))), here, arrivedOn: here ? last(orders.map((o) => o.receivedOn)) : null };
+  return { ...line, ordered: orders.length > 0, orderedOn: last(orders.map((o) => o.orderedOn ?? (o.captured?.at ? shopToday(new Date(o.captured.at)) : null))), here, arrivedOn: here ? last(orders.map((o) => o.receivedOn)) : null };
 }
 
-/** One order line as the screens get it. A saved row wins whole; a hardware photo still says when it was ordered. */
+/**
+ * One order line as the screens get it. A saved row wins whole; a hardware photo still says when it was ordered, and the sheet's
+ * "ordered" box stays. A row that says no more than the sheet does ("Here", then undone) is the sheet's line again.
+ */
 export function orderLine(kind, row, job) {
   const sheet = sheetLine(kind, job);
-  if (!row) return { ...sheet, fromSheet: job.origin !== 'portal' };
+  const same = row && !row.arrived_on && !sheet.here && !row.short_note && row.not_needed !== true
+    && (row.ordered_on ?? null) === sheet.orderedOn && (row.due_on ?? null) === sheet.dueOn;
+  if (!row || same) return { ...sheet, fromSheet: job.origin !== 'portal' };
   return {
-    kind, orderedOn: row.ordered_on ?? (kind === 'hardware' ? sheet.orderedOn : null), ordered: kind === 'hardware' && sheet.ordered,
-    dueOn: row.due_on ?? null, dueText: row.due_on ? null : sheet.dueText,
+    kind, orderedOn: row.ordered_on ?? (kind === 'hardware' ? sheet.orderedOn : null), ordered: sheet.ordered,
+    dueOn: row.due_on ?? null, dueText: row.due_on ? null : sheet.dueText, dueFromSheet: Boolean(row.due_on) && row.due_on === sheet.dueOn,
     arrivedOn: row.arrived_on ?? null, here: Boolean(row.arrived_on), shortNote: row.short_note ?? null, shortArrivedOn: row.short_arrived_on ?? null,
     notNeeded: row.not_needed === true, fromSheet: false,
   };
@@ -216,6 +223,29 @@ export function applyPortal(list, portal) {
       punch: (items.get(j.rowId) ?? []).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).map(shapeItem),
     };
   });
+}
+
+/**
+ * Jobs that are not in `list` any more but still have something kept here: the row was taken off the sheet, or is hidden behind
+ * another one. Built as the jobs are, with gone: true. For the office only.
+ */
+export async function goneJobs(supabase, tbl, list, portal, ticks = []) {
+  if (!portal.setup) return [];
+  const listed = new Set(list.map((j) => j.rowId));
+  const ids = [...new Set([...portal.details, ...portal.orders, ...portal.visits, ...portal.items, ...ticks].map((r) => r.job_row_id))].filter((id) => id && !listed.has(id));
+  const rows = [];
+  for (const part of chunks(ids)) rows.push(...await readAll(supabase, tbl('production_jobs'), '*', (q) => q.in('source_row_id', part).order('id')));
+  return applyStage(buildJobList({ jobs: rows, installs: [], hardware: [], ticks, headings: false }), portal).map((j) => ({ ...j, inShop: false, gone: true }));
+}
+
+/** Aliases (see invoiceAliases) plus the other numbers a portal job was started with: "# 7001 / 7002 - Name" is one job. */
+export function portalAliases(aliases, rows) {
+  const refs = new Set(rows.map((r) => r.job_ref));
+  const out = new Map(aliases);
+  for (const r of rows.filter((x) => x.origin === 'portal')) {
+    for (const n of jobNumbers({ jobRef: r.job_ref, isTemp: r.ref_is_temp, name: r.job_name })) if (!refs.has(`#${n}`) && !out.has(`#${n}`)) out.set(`#${n}`, r.job_ref);
+  }
+  return out;
 }
 
 /** Return visits to jobs that are not listed, each with its own items. */
@@ -377,9 +407,15 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
   try {
     const supabase = db ?? (await import('@supabase/supabase-js')).createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
     const from = (name) => supabase.from(tbl(name));
-    const jobRow = async (rowId) => {
+    // A job whose sheet row is gone can still be finished off by the office, unless its data went along to a new row.
+    const jobRow = async (rowId, { gone = true } = {}) => {
       if (!isId(rowId)) bad('rowId is required');
-      return must(await from('production_jobs').select('*').eq('source_row_id', rowId).is('removed_at', null).maybeSingle());
+      const row = must(await from('production_jobs').select('*').eq('source_row_id', rowId).maybeSingle());
+      if (!row?.removed_at) return row;
+      if (!gone) return null;
+      const on = must(await from('job_changes').select('new_value').eq('job_row_id', rowId).eq('field', 'moved_to').limit(1));
+      if (on.length) throw new Conflict('This job has a new line on the sheet. Load the page again.');
+      return row;
     };
     // One line per field that really changes; nothing is saved when the lines cannot be.
     const log = async (rowId, prefix, before, after) => {
@@ -431,6 +467,8 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
       if (columns.stage === 'finished') {
         const open = must(await from('job_items').select('id').eq('job_row_id', body.rowId).eq('list', 'punch').eq('done', false).is('removed_at', null));
         if (open.length) return res.status(409).json({ error: `${open.length} on the punch list still to do` });
+        const visits = must(await from('job_visits').select('id').eq('job_row_id', body.rowId).is('done_at', null).is('removed_at', null));
+        if (visits.length) return res.status(409).json({ error: 'A return visit is still open' });
       }
       await saveDetails(body.rowId, columns);
       return res.status(200).json({ ok: true });
@@ -441,7 +479,7 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
       const columns = action === 'order-save' ? cleanChanges('order', body.changes) : null;
       if (!columns) cleanBool(body.done, 'done');
       if ([columns?.arrived_on, columns?.short_arrived_on, columns?.ordered_on].some((d) => d && d > today)) bad('That day has not come yet');
-      const row = await jobRow(body.rowId);
+      const row = await jobRow(body.rowId, { gone: action === 'order-save' });
       if (!row) return res.status(404).json({ error: 'Job not found' });
       const job = {
         origin: row.origin, paintOrdered: row.paint_ordered, paintArrives: { on: row.paint_arrives_on, text: row.paint_arrives_text },
@@ -449,7 +487,8 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
       };
       if (body.kind === 'hardware') {
         const extra = must(await from('job_invoices').select('invoice_number').eq('job_ref', row.job_ref).is('removed_at', null));
-        const refs = [row.job_ref, ...extra.map((r) => `#${r.invoice_number}`)];
+        const numbers = row.origin === 'portal' ? jobNumbers({ jobRef: row.job_ref, isTemp: row.ref_is_temp, name: row.job_name }) : [];
+        const refs = [...new Set([row.job_ref, ...[...extra.map((r) => r.invoice_number), ...numbers].map((n) => `#${n}`)])];
         const [sheet, photos] = await Promise.all([
           from('hardware_orders').select('ordered_on, received_on, received_text, status').in('job_ref', refs).is('removed_at', null),
           from('order_captures').select('created_at, saved_at').in('job_ref', refs).eq('status', 'saved').is('removed_at', null),
@@ -458,18 +497,24 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
           ...must(photos).map((c) => ({ captured: { at: c.saved_at ?? c.created_at } }))];
       }
       const saved = must(await from('job_orders').select('*').eq('job_row_id', body.rowId).eq('kind', body.kind).maybeSingle());
-      const before = saved ?? seedOrder(orderLine(body.kind, null, job), today);
+      const line = orderLine(body.kind, saved, job);
+      const before = saved ?? seedOrder(line, today);
       if (!columns && before.not_needed) return res.status(409).json({ error: 'This job needs none' });
       const change = columns ?? arrivedChange(before, body.done, today);
-      if (!change) return res.status(200).json({ order: orderLine(body.kind, saved, job) });
+      if (!change) return res.status(200).json({ order: line });
+      if (!columns && body.seen !== undefined && body.seen !== orderSeen(line)) return res.status(409).json({ error: 'This was changed. Look again.' });
       const after = { ...before, ...change };
       if (!after.short_note) after.short_arrived_on = null;
       const keys = ['ordered_on', 'due_on', 'arrived_on', 'short_note', 'short_arrived_on', 'not_needed'];
       const next = Object.fromEntries(keys.map((k) => [k, after[k] ?? (k === 'not_needed' ? false : null)]));
       await log(body.rowId, `${body.kind}.`, before, next);
-      // A new row takes all of its columns; a saved one only what changed, so two people never undo each other.
-      const write = saved ? { ...change, ...(after.short_note ? {} : { short_arrived_on: null }) } : next;
-      const out = must(await from('job_orders').upsert({ job_row_id: body.rowId, kind: body.kind, ...write, updated_by: who, updated_at: now }, { onConflict: 'job_row_id,kind' }).select('*').single());
+      // The first save makes the row as the sheet has it, unless someone just did; then only what changed is written, so two
+      // people never undo each other.
+      const mine = { job_row_id: body.rowId, kind: body.kind };
+      const stamp = { updated_by: who, updated_at: now };
+      if (!saved) must(await from('job_orders').upsert({ ...mine, ...before, ...stamp }, { onConflict: 'job_row_id,kind', ignoreDuplicates: true }));
+      const out = must(await from('job_orders').update({ ...change, ...(after.short_note ? {} : { short_arrived_on: null }), ...stamp })
+        .eq('job_row_id', body.rowId).eq('kind', body.kind).select('*').single());
       return res.status(200).json({ order: orderLine(body.kind, out, job) });
     }
 
@@ -484,9 +529,18 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
         return res.status(200).json({ removed: body.id });
       }
       if (before?.removed_at) return res.status(404).json({ error: 'That visit was removed' });
-      const { done, ...columns } = before || Object.keys(body.changes ?? {}).length ? cleanChanges('visit', body.changes) : {};
+      const { done, ...columns } = Object.keys(body.changes ?? {}).length ? cleanChanges('visit', body.changes) : {};
       if (done !== undefined && done !== Boolean(before?.done_at)) Object.assign(columns, { done_at: done ? now : null, done_by: done ? who : null });
+      if (done && before && !before.job_row_id) { // its list shows nowhere else
+        const open = must(await from('job_items').select('id').eq('visit_id', body.id).eq('done', false).is('removed_at', null));
+        if (open.length) return res.status(409).json({ error: `${open.length} on its list still to do` });
+      }
+      // The customer said yes to the old day.
+      if (before?.confirmed && columns.visit_on !== undefined && columns.visit_on !== before.visit_on && columns.confirmed === undefined) columns.confirmed = false;
       const label = body.rowId ? null : cleanText(body.jobLabel ?? null, 'Job', 200) || null;
+      if (before && !before.job_row_id && label && label !== before.job_label) columns.job_label = label;
+      // Added before, and the answer was lost.
+      if (before && !Object.keys(columns).length) return res.status(200).json({ visit: shapeVisit(before) });
       if (!before) {
         if (body.rowId ? !(await jobRow(body.rowId)) : !label) return body.rowId ? res.status(404).json({ error: 'Job not found' }) : bad('Which job is it?');
         Object.assign(columns, { job_row_id: body.rowId ?? null, job_label: label });
@@ -562,6 +616,7 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
     return res.status(200).json({ ...out, added: todo.length });
   } catch (e) {
     if (e instanceof BadInput) return res.status(400).json({ error: e.message });
+    if (e instanceof Conflict) return res.status(409).json({ error: e.message });
     if (isMissingTable(e)) return res.status(409).json({ error: 'Setup is needed first (db/production/014)' });
     return res.status(502).json({ error: String(e.message ?? e) });
   }

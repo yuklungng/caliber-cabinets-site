@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { STATIONS, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, openPunch, orderState, stationCounts, stuckDays, trafficJam } from './shopStages.js';
+import { STATIONS, WOOD, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, openPunch, orderLines, orderState, stationCounts, stuckDays, trafficJam } from './shopStages.js';
 import { FactIcon, SignalIcon, StationIcon, StepIcon } from './shopIcons.jsx';
 import { nameParts } from './jobRules.js';
 import './shopTouch.css';
@@ -176,6 +176,8 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
   const [busy, setBusy] = useState(null);
   const [last, setLast] = useState(null); // what was just finished, for Undo: { name, label, station, icon, undo }
   const [asking, setAsking] = useState(null); // a question in the middle of the screen: { kind: 'undo' | 'load' | 'finish', name, label, icon, undo }
+  const latest = useRef(job); // an Undo is tapped after the job has changed
+  useEffect(() => { latest.current = job; }, [job]);
   const [hint, setHint] = useState(null); // why a tap did nothing: the step to do (or undo) first
   const timers = useRef({});
   const quietUntil = useRef(0);
@@ -197,37 +199,49 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
     if (saved && done) { setLast({ name, label, station: at, icon, undo: () => run({ name, label, station: at, icon, go }, false) }); later('undo', UNDO_MS, () => setLast(null)); }
   }
 
+  // "Wood here" and the Materials line say the same thing, so taking either back takes back both.
+  async function undoWood() {
+    const now = latest.current;
+    if (now.steps[WOOD] && !(await onStep(now, WOOD, false, 'Wood here'))) return false;
+    return !now.orders?.find((o) => o.kind === 'materials')?.here || onHere(now, 'materials', false, 'Materials');
+  }
+
   function save(name, label, done) {
     const at = STATIONS.find((s) => s.steps.some((d) => d.name === name || d.na === name))?.key ?? station.key;
-    return run({ name, label, station: at, icon: <StepIcon step={name} station={at} size={200} />, go: (on) => onStep(job, name, on, label) }, done);
+    return run({ name, label, station: at, icon: <StepIcon step={name} station={at} size={200} />, go: (on) => (name === WOOD && !on ? undoWood() : onStep(latest.current, name, on, label)) }, done);
   }
+
+  const point = (h) => { setLast(null); setHint(h); later('hint', HINT_MS, () => setHint(null)); };
 
   function tapOrder(line, state) {
     if (busy || Date.now() < quietUntil.current) return;
     const [pic, label] = ORDERS[line.kind];
-    const it = { name: line.kind, label, station: station.key, icon: <span className="st-ask-pic"><FactIcon name={pic} size={150} /></span>, go: (on) => onHere(job, line.kind, on, label) };
+    const wood = line.kind === 'materials';
+    const held = wood && state === 'here' && stations[0].steps.find((s) => s.name === WOOD)?.undoFirst;
+    if (held) { point({ icon: 'undo', name: held.name, label: held.label, at: held.at }); return; }
+    const it = { name: line.kind, label, station: station.key, icon: <span className="st-ask-pic"><FactIcon name={pic} size={150} /></span>, go: (on) => (wood && !on ? undoWood() : onHere(latest.current, line.kind, on, label)) };
     if (state === 'here') setAsking({ kind: 'undo', name: line.kind, label, icon: it.icon, question: 'Here?', no: 'Not here', yes: 'Here', undo: () => run(it, false) });
     else run(it, true);
   }
 
   function tapItem(item) {
     if (busy || Date.now() < quietUntil.current) return;
-    const it = { name: item.id, label: item.text, station: 'out', icon: <StepIcon step="Punch list done" station="out" size={200} />, go: (on) => onItem(job, item, on) };
+    const it = { name: item.id, label: item.text, station: 'out', icon: <StepIcon step="Punch list done" station="out" size={200} />, go: (on) => onItem(latest.current, item, on) };
     if (item.done) setAsking({ kind: 'undo', name: item.id, label: item.text, icon: it.icon, undo: () => run(it, false) });
     else run(it, true);
   }
 
   function tap(st) {
     if (busy || Date.now() < quietUntil.current) return;
-    const point = (h) => { setLast(null); setHint(h); later('hint', HINT_MS, () => setHint(null)); };
     if (st.locked) { point({ icon: 'lock', name: st.waitingName, label: st.waitingFor, at: st.waitingAt }); return; }
     if (!st.done) {
       const kind = { Loaded: 'load', 'Punch list done': 'finish' }[st.name];
       if (kind) setAsking({ kind, name: st.name, label: st.label }); else save(st.name, st.label, true);
       return;
     }
-    if (st.passed) return;
-    if (!st.canUndo) { point({ icon: 'undo', name: st.undoFirst.name, label: st.undoFirst.label, at: st.undoFirst.at }); return; }
+    const byOrder = st.name === WOOD && st.passed && job.orders?.find((o) => o.kind === 'materials')?.here;
+    if (st.passed && !byOrder) return;
+    if (byOrder ? st.undoFirst : !st.canUndo) { point({ icon: 'undo', name: st.undoFirst.name, label: st.undoFirst.label, at: st.undoFirst.at }); return; }
     const name = st.na?.on ? st.na.name : st.name;
     setAsking({ kind: 'undo', name, label: st.label, icon: <StepIcon step={name} station={station.key} size={200} />, undo: () => save(name, st.label, false) });
   }
@@ -241,7 +255,7 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
   // The portal's order lines replace what the sheet said about paint, doors and hardware coming in.
   // Wood that was ticked or cut without an order written down was there: no "Not ordered" about it.
   const woodHere = stations.some((s) => s.steps.some((x) => x.name === 'Materials Checked' && x.done));
-  const orders = job.orders?.filter((o) => !(o.kind === 'materials' && woodHere && orderState(o, today) === 'unordered')) ?? null;
+  const orders = job.orders && orderLines(job).filter((o) => !(o.kind === 'materials' && woodHere && orderState(o, today) === 'unordered'));
   const installed = stations.at(-1).steps.some((s) => s.name === 'Installed' && s.done); // nothing left to come in
   const punch = station.key === 'out' ? job.punch ?? [] : [];
   const orOne = (list, one) => (list.length ? list : [one].filter(Boolean));
@@ -376,23 +390,24 @@ function LoadCheck({ onYes, onClose }) {
 }
 
 // Stays up until it is saved or put away, on the board as well: the person may have walked off thinking it was saved.
-function NotSaved({ failed, onRetry, onDismiss }) {
+function NotSaved({ failed, onDismiss }) {
   const at = STATIONS.find((s) => s.steps.some((d) => d.name === failed.step || d.na === failed.step))?.key;
   return (
     <div className="st-bar bad" role="alert">
       {failed.kind ? <span className="st-ask-pic"><FactIcon name={ORDERS[failed.kind][0]} size={64} /></span> : <StepIcon step={failed.item ? 'Punch list done' : failed.step} station={failed.item ? 'out' : at} size={76} />}
-      <span><FactIcon name="wifiOff" size={44} color="currentColor" /> Not saved: {nameParts(failed.job).who}, {failed.label}</span>
-      <button type="button" onClick={onRetry}><FactIcon name="retry" size={48} color="currentColor" /> Try again</button>
-      <button type="button" className="shut" onClick={onDismiss} aria-label="Close"><FactIcon name="close" size={48} color="currentColor" /></button>
+      {failed.changed ? <span><SignalIcon level="late" size={44} /> {failed.label} changed. Look again.</span>
+        : <span><FactIcon name="wifiOff" size={44} color="currentColor" /> Not saved: {nameParts(failed.job).who}, {failed.label}</span>}
+      {!failed.changed && <button type="button" onClick={failed.again}><FactIcon name="retry" size={48} color="currentColor" /> Try again</button>}
+      <button type="button" className="shut" onClick={() => onDismiss(failed.key)} aria-label="Close"><FactIcon name="close" size={48} color="currentColor" /></button>
     </div>
   );
 }
 
 /** What a job says now about the thing a failed tap was for. */
-const isSaved = (job, f) => (f.kind ? orderState(job.orders?.find((o) => o.kind === f.kind) ?? {}, '') === 'here'
+const isSaved = (job, f) => (f.kind ? orderState(orderLines(job).find((o) => o.kind === f.kind) ?? {}, '') === 'here'
   : f.item ? job.punch?.find((i) => i.id === f.item)?.done === true : job.steps[f.step] === true) === f.done;
 
-export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onHere, onItem, onRetry, failed, onRetrySave, onDismiss }) {
+export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onHere, onItem, onRetry, failed = [], onDismiss }) {
   const [openId, setOpenId] = useState(null);
   const open = openId && jobs?.find((j) => j.id === openId);
   const idle = useRef(null);
@@ -415,9 +430,8 @@ export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onHe
   };
 
   // The answer may have been lost after the tick was saved; once the fresh list shows it, there is nothing to report.
-  const lost = failed && jobs?.find((j) => j.id === failed.job.id);
-  const notSaved = lost && !isSaved(lost, failed)
-    ? <NotSaved failed={failed} onRetry={onRetrySave} onDismiss={onDismiss} /> : null;
+  const lost = failed.filter((f) => { const j = jobs?.find((x) => x.id === f.job.id); return f.changed || !j || !isSaved(j, f); }).pop();
+  const notSaved = lost ? <NotSaved failed={lost} onDismiss={onDismiss} /> : null;
 
   return (
     <div className="st">

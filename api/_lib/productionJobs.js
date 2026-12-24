@@ -128,7 +128,7 @@ export const shapeForShop = (j) => ({
   } : {}),
 });
 
-export function buildJobList({ jobs, installs, hardware, rowNumbers = new Map(), parts = [], ticks = [] }) {
+export function buildJobList({ jobs, installs, hardware, rowNumbers = new Map(), parts = [], ticks = [], headings = true }) {
   const partsOf = partsLookup(parts);
   const ticksByRef = new Map();
   for (const t of ticks) {
@@ -156,8 +156,8 @@ export function buildJobList({ jobs, installs, hardware, rowNumbers = new Map(),
   }
   installs = applyAliases(installs, moved);
   // A sheet heading such as "JOBS IN THE SHOP" is read as a job: no invoice number, nothing ticked, nothing filled in.
-  // A job started in the portal is never a heading.
-  jobs = jobs.filter((j) => j !== heading && !(j.ref_is_temp && j.origin !== 'portal' && !(inShop(j) && /[#(]/.test(j.job_name ?? ''))
+  // A job started in the portal is never a heading. headings: false when the rows are known to be jobs.
+  if (headings) jobs = jobs.filter((j) => j !== heading && !(j.ref_is_temp && j.origin !== 'portal' && !(inShop(j) && /[#(]/.test(j.job_name ?? ''))
     && !Object.values(j.steps ?? {}).some((v) => v === true)
     && !inst0.has(j.job_ref) && !hw0.has(j.job_ref)
     && !j.paint_color && !j.pvc_tape_color && !j.priority

@@ -11,7 +11,8 @@ import { batchGetDealNames, getAllPipelineDeals } from './hubspot.js';
 import { handleVendors, isVendorAction } from './productionVendorsApi.js';
 import { handlePriceBooks, isPriceBookAction } from './productionPriceBooksApi.js';
 import { handleCapture, isCaptureAction } from './productionCapture.js';
-import { applyPortal, applyStage, handlePortal, isMissingTable, isPortalAction, looseVisits, orderLine, readPortal, shapeItem, withPortalLinks, withoutDoubles } from './productionPortal.js';
+import { applyPortal, applyStage, goneJobs, handlePortal, isMissingTable, isPortalAction, looseVisits, orderLine, portalAliases, readPortal, shapeItem, shapeVisit, withPortalLinks, withoutDoubles } from './productionPortal.js';
+import { followPairs, movePortalData } from './productionFollow.js';
 
 // A saved phone capture in the shape of a dev_hardware_orders row, for the job list.
 const captureAsOrder = (c) => ({
@@ -290,7 +291,7 @@ export async function handleProduction(req, res, auth) {
         readPortal(supabase, tbl),
       ]);
       const jobs = withoutDoubles(jobRows);
-      const aliases = invoiceAliases(invoiceRows, new Set(jobs.map((j) => j.job_ref)));
+      const aliases = portalAliases(invoiceAliases(invoiceRows, new Set(jobs.map((j) => j.job_ref))), jobs);
       const sheetList = buildJobList({
         jobs, installs: applyAliases(installs0, aliases), hardware: applyAliases([...hardwareSheet, ...captures.map(captureAsOrder)], aliases),
         rowNumbers: new Map(raw.map((r) => [r.row_id, r.row_number])), parts, ticks,
@@ -328,7 +329,7 @@ export async function handleProduction(req, res, auth) {
       // A saved capture is shown as one more hardware order on its job, with its parts in dev_hardware_parts.
       const hardware0 = [...hardwareSheet, ...captures.map(captureAsOrder)];
       // Rows the sheets file under a job's secondary invoice number (e.g. #1235) show on that job (#1234).
-      const aliases = invoiceAliases(invoiceRows, new Set(jobs.map((j) => j.job_ref)));
+      const aliases = portalAliases(invoiceAliases(invoiceRows, new Set(jobs.map((j) => j.job_ref))), jobs);
       const installs = applyAliases(installs0, aliases);
       const hardware = applyAliases(hardware0, aliases);
       const rowNumbers = new Map(raw.map((r) => [r.row_id, r.row_number]));
@@ -362,7 +363,8 @@ export async function handleProduction(req, res, auth) {
         // Without the payment schedule the invoices still list, with no stages.
         invoiceMap = resolveInvoices(list, { invoiceRows, linkMap });
       }
-      list = applyPortal(list, portal);
+      // What is kept here for a job that is no longer on the sheet is never dropped in silence.
+      list = applyPortal([...list, ...await goneJobs(supabase, tbl, list, portal, ticks)], portal);
 
       res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({
@@ -581,13 +583,15 @@ export async function handleProduction(req, res, auth) {
         return res.status(200).json({ tick: { step, done: body.done, by: t?.by ?? null, at: t?.at ?? null, ...(t ? {} : { cleared: true }) } });
       }
       // The punch list and the materials line decide about steps too (no tables yet = none).
-      const [items, orders] = await Promise.all([
+      const [items, orders, visits] = await Promise.all([
         supabase.from(tbl('job_items')).select('id, text, done').eq('job_row_id', job.source_row_id).eq('list', 'punch').is('removed_at', null),
         supabase.from(tbl('job_orders')).select('*').eq('job_row_id', job.source_row_id),
+        supabase.from(tbl('job_visits')).select('*').eq('job_row_id', job.source_row_id).is('done_at', null).is('removed_at', null),
       ]);
-      for (const r of [items, orders]) if (r.error && !isMissingTable(r.error)) throw new Error(r.error.message);
+      for (const r of [items, orders, visits]) if (r.error && !isMissingTable(r.error)) throw new Error(r.error.message);
       const blocked = stepBlocked({
         steps: now.steps, stepTicks: now.tickedBy, punch: (items.data ?? []).map(shapeItem), orders: (orders.data ?? []).map((o) => orderLine(o.kind, o, {})),
+        visit: (visits.data ?? []).map(shapeVisit)[0] ?? null,
       }, step, body.done);
       if (blocked) return res.status(409).json({ error: blocked });
       const sheetDone = job.steps?.[step] === true;
@@ -719,9 +723,26 @@ export async function handleProduction(req, res, auth) {
         const jobRows = await readAll(supabase, tbl('production_jobs'), 'job_number', (q) => q.is('removed_at', null).not('job_number', 'is', null));
         ({ rows, matched: matchedByNumber } = matchOrdersToJobs(rows, new Set(jobRows.map((j) => String(j.job_number)))));
       }
-      const out = { sheet: sheetKey, mode: commit ? 'commit' : 'dry-run', table: tbl(norm.table), summary: summarizeNormalized(rows) };
+      // A job whose sheet row got a new id: its old row is off the lists at once, and what the portal keeps goes along below.
+      let pairs = [];
+      let moves = null; // stays null while db/production/014 is not applied: nothing to move yet
+      if (sheetKey === 'production_status') {
+        const runs = await readAll(supabase, tbl('sync_runs'), 'started_at, finished_at', (q) => q.eq('sheet_key', sheetKey).order('started_at'));
+        moves = await readAll(supabase, tbl('job_changes'), 'job_row_id, new_value', (q) => q.eq('field', 'moved_to').order('id')).catch((e) => { if (isMissingTable(e)) return null; throw e; });
+        pairs = followPairs(rawRows, runs, moves ?? []);
+        const lastSeen = new Map(rawRows.map((r) => [r.row_id, r.last_seen_at]));
+        const old = new Set(pairs.map((p) => p.from));
+        rows = rows.map((r) => (old.has(r.source_row_id) && !r.removed_at ? { ...r, removed_at: lastSeen.get(r.source_row_id) } : r));
+      }
+      const out = { sheet: sheetKey, mode: commit ? 'commit' : 'dry-run', table: tbl(norm.table), summary: summarizeNormalized(rows), renamed: pairs.length };
       if (matchedByNumber !== null) out.matchedByNumber = matchedByNumber;
       if (commit) out.written = await writeNormalized({ supabase, table: tbl(norm.table), rows });
+      // Stopping in the middle is fine: the next load goes on with it.
+      if (commit && moves) {
+        out.followed = await movePortalData({
+          supabase, tbl, pairs, moves, jobs: new Map(rows.map((r) => [r.source_row_id, r])), who: String(auth.user?.name ?? auth.user?.email ?? 'admin'),
+        });
+      }
       if (sheetKey === 'hardware_orders') {
         const parts = hardwarePartRows(rows);
         out.parts = { rows: parts.length, withQty: parts.filter((p) => p.qty !== null).length };

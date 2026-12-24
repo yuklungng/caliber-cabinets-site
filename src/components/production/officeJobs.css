@@ -26,6 +26,7 @@ button.oj-card:hover { border-color: var(--brand); }
 .oj-chip.late { border-color: #111; background: var(--alarm); color: #111; } .oj-chip.good { border-color: var(--good); background: #eaf1ff; color: var(--good); }
 .oj-empty { padding: 14px 16px; border: 1px dashed #aab2bd; border-radius: 12px; color: var(--soft); }
 .oj-note { color: var(--soft); font-size: 14px; } .oj-alarm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border: 2px solid #111; border-radius: 10px; background: var(--alarm); color: #111; font-weight: 600; }
+.oj-notsaved { position: sticky; top: 0; z-index: 6; margin: 0 0 12px; } .oj .oj-gone { margin: 0 0 12px; padding: 10px 14px; border: 1px solid #8b95a3; border-radius: 10px; background: #f3f4f6; font-weight: 600; }
 .oj-alarm > span { flex: 1 1 220px; overflow-wrap: anywhere; }
 
 /* One job. */

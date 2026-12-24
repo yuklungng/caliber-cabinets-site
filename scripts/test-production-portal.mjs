@@ -1,14 +1,16 @@
 // Checks jobs kept in the portal (db/production/014) on made-up rows and a made-up database. Run: node scripts/test-production-portal.mjs
 import assert from 'node:assert/strict';
 import {
-  PORTAL_STEPS, applyPortal, applyStage, arrivedChange, cleanChanges, handlePortal, isMissingTable, looseVisits, maybeSameJob, orderLine,
-  portalJobRow, punchFrom, readPortal, readyDeals, seedOrder, shopToday, splitContact, withPortalLinks, withoutDoubles,
+  PORTAL_STEPS, applyPortal, applyStage, arrivedChange, cleanChanges, goneJobs, handlePortal, isMissingTable, looseVisits, maybeSameJob, orderLine,
+  portalAliases, portalJobRow, punchFrom, readPortal, readyDeals, seedOrder, sheetLine, shopToday, splitContact, withPortalLinks, withoutDoubles,
 } from '../api/_lib/productionPortal.js';
 import { buildJobList, shapeForShop } from '../api/_lib/productionJobs.js';
-import { writeNormalized } from '../api/_lib/productionNormalize.js';
+import { productionJobFrom, writeNormalized } from '../api/_lib/productionNormalize.js';
+import { followPairs, movePortalData, sameJobKey } from '../api/_lib/productionFollow.js';
+import { buildRecords } from '../api/_lib/productionSync.js';
 import { shopMayCall } from '../api/_lib/auth.js';
 import { SHOP_ACTIONS } from '../api/_lib/production.js';
-import { activeJobs, dueInfo, jobNeeds, jobStations, orderState, stepBlocked } from '../src/components/production/shopStages.js';
+import { WOOD, activeJobs, dueInfo, jobNeeds, jobStations, orderLines, orderSeen, orderState, stepBlocked } from '../src/components/production/shopStages.js';
 import { missingOf, officeSections, shortDealName } from '../src/components/production/jobRules.js';
 
 delete process.env.HUBSPOT_ACCESS_TOKEN;
@@ -40,12 +42,12 @@ function database(tables) {
         t.push(...rows.map((r) => ({ removed_at: null, id: r.id ?? t.length + 1, ...r }))); out = rows;
       } else if (q.op === 'upsert') {
         const keys = q.opt.onConflict.split(',');
-        out = [q.rows].flat().map((r) => {
+        out = [q.rows].flat().flatMap((r) => {
           const old = t.find((x) => keys.every((k) => x[k] === r[k]));
-          if (old) return q.opt.ignoreDuplicates ? old : Object.assign(old, r);
+          if (old) return q.opt.ignoreDuplicates ? [] : Object.assign(old, r); // as the real one: nothing comes back for a row left alone
           const made = { removed_at: null, done: false, ...r }; t.push(made); return made;
         });
-      } else if (q.op === 'update') { out = hit(); out.forEach((r) => Object.assign(r, q.rows)); } else out = hit();
+      } else if (q.op === 'delete') { out = hit(); tables[name] = t.filter((r) => !out.includes(r)); } else if (q.op === 'update') { out = hit(); out.forEach((r) => Object.assign(r, q.rows)); } else out = hit();
       return { data: q.one ? structuredClone(out[0] ?? null) : structuredClone(out), error: null };
     };
     const api = {
@@ -53,6 +55,7 @@ function database(tables) {
       range: (a) => { q.page = a; return api; },
       eq: (c, v) => { q.filters.push((r) => r[c] === v); return api; }, is: (c, v) => { q.filters.push((r) => (r[c] ?? null) === v); return api; },
       in: (c, v) => { q.filters.push((r) => v.includes(r[c])); return api; },
+      delete: () => { q.op = 'delete'; return api; },
       insert: (rows) => { Object.assign(q, { op: 'insert', rows }); return api; }, update: (rows) => { Object.assign(q, { op: 'update', rows }); return api; },
       upsert: (rows, opt) => { Object.assign(q, { op: 'upsert', rows, opt }); return api; },
       maybeSingle: () => { q.one = true; return api; }, single: () => { q.one = true; return api; },
@@ -177,7 +180,9 @@ await check('punch list done waits for every item, and an installed job called b
   const punch = [{ id: 1, text: 'door', done: true }, { id: 2, text: 'pull', done: false }];
   const job = { steps: { ...steps, 'Punch list done': false }, installs: [], punch, visit: { on: '2027-01-12' } };
   assert.match(stepBlocked(job, 'Punch list done', true), /1 on the list/);
-  assert.equal(stepBlocked({ ...job, punch: punch.map((i) => ({ ...i, done: true })) }, 'Punch list done', true), null);
+  const allDone = { ...job, punch: punch.map((i) => ({ ...i, done: true })) };
+  assert.match(stepBlocked(allDone, 'Punch list done', true), /Return visit/, 'a visit still open holds it up like an item does');
+  assert.equal(stepBlocked({ ...allDone, visit: null }, 'Punch list done', true), null);
   assert.deepEqual(dueInfo(job, TODAY), { kind: 'Visit', on: '2027-01-12', days: 2, level: 'punch' });
   const old = { steps: Object.fromEntries(Object.keys(steps).concat('Punch list done').map((k) => [k, false])), installs: [{ completed: true }], punch };
   assert.equal(jobStations(old).current, 'out');
@@ -258,7 +263,10 @@ await check('visits and items: add once, tick, take off the list, and never dele
   assert.equal((await call(db, 'item-save', { id: uid(61), visitId: uid(60), text: 'Hinge' })).code, 200);
   const loose = looseVisits({ visits: db.tables.dev_job_visits, items: db.tables.dev_job_items.filter((i) => !i.removed_at) });
   assert.deepEqual(loose.map((v) => [v.label, v.items.length]), [['Old sample job', 1]]);
-  assert.equal((await call(db, 'visit-save', { id: uid(60), changes: { done: true } })).body.visit.doneBy, 'Tester');
+  const visitDone = (done) => call(db, 'visit-save', { id: uid(60), changes: { done } });
+  assert.equal((await visitDone(true)).code, 409, 'its list shows nowhere else, so it stays while something is open');
+  await call(db, 'item-tick', { id: uid(61), done: true });
+  assert.equal((await visitDone(true)).body.visit.doneBy, 'Tester'); assert.equal((await visitDone(false)).body.visit.done, false);
 });
 
 await check('the shop sign-in may say "here" and tick punch items, and nothing else of this', () => {
@@ -338,6 +346,226 @@ await check('an order known to be late or short is said at every station', () =>
   const [job] = listOf([row(1, { steps: Object.fromEntries(PORTAL_STEPS.map((k) => [k, true])) })]);
   const orders = job.orders.map((o) => (o.kind === 'hardware' ? { ...o, here: true, shortNote: 'Two hinges', fromSheet: false } : o));
   assert.deepEqual(jobNeeds({ ...job, stage: 'shop', orders }, TODAY).filter((n) => n.kind === 'hardware').map((n) => n.state), ['short']);
+});
+
+// ---- A sheet row that gets a new id ----------------------------------------------------------------------------------------
+
+const at = (day) => `2027-01-${String(day).padStart(2, '0')}T12:00:00.000Z`;
+/** Loads of the sheet, one a day, each a list of job names; `stopped` days did not finish. The raw rows and runs they leave. */
+function loads(days, stopped = []) {
+  const raw = new Map();
+  days.forEach((names, i) => buildRecords('production_status', [['Job Name', 'Body Cut'], ...names.map((n) => [n, 'TRUE'])]).records.forEach((r) => {
+    raw.set(r.rowId, { first_seen_at: at(i + 1), removed_at: null, ...raw.get(r.rowId), row_id: r.rowId, raw: r.raw, last_seen_at: at(i + 1) });
+  }));
+  return { raw: [...raw.values()], runs: days.map((_, i) => ({ started_at: at(i + 1), finished_at: stopped.includes(i + 1) ? null : at(i + 1) })) };
+}
+const nameOf = (raw, id) => raw.find((r) => r.row_id === id).raw.cells['Job Name'];
+const named = ({ raw, runs }, moves) => followPairs(raw, runs, moves).map((p) => [nameOf(raw, p.from), nameOf(raw, p.to)]);
+const [NONE, SIX, SEVEN] = ['#   - Fay Dummyson ( Bar )', '# 6104 - Fay  Dummyson (Bar)', '# 6107 - Fay Dummyson ( Bar )'];
+
+await check('a renamed sheet row: only one gone and one new for the same customer and rooms is a pair', () => {
+  assert.equal(sameJobKey(NONE), sameJobKey(SIX)); assert.equal(sameJobKey('# 6001 / 6002 - Ann ( Bar )'), 'ann|bar'); assert.equal(sameJobKey('#  - ( Bar )'), null);
+  assert.deepEqual(named(loads([[NONE], [SIX]])), [[NONE, SIX]]);
+  assert.deepEqual(named(loads([[NONE], [SIX], [SIX]])), [[NONE, SIX]], 'still so on later loads');
+  assert.deepEqual(named(loads([[NONE], [SIX], [SEVEN]])), [[NONE, SIX], [SIX, SEVEN]]);
+  assert.deepEqual(named(loads([[NONE, SIX], [SIX]])), [], 'on the sheet together: two jobs');
+  assert.deepEqual(named(loads([[NONE], [SIX, SEVEN]])), [], 'two new ones');
+  assert.deepEqual(named(loads([[NONE], [SIX, SEVEN], [SIX]])), [], 'and it does not become clear later');
+  assert.deepEqual(named(loads([[SIX, SEVEN], [NONE]])), [], 'two gone');
+  assert.deepEqual(named(loads([[NONE], [], [SIX]])), [], 'gone first, new later');
+  assert.deepEqual(named(loads([[NONE], ['# 6104 - Fay Dummyson ( Bar / Bath )']])), [], 'other rooms');
+  assert.deepEqual(named(loads([[NONE], [SIX]], [2])), [], 'a load that did not finish says nothing');
+  assert.deepEqual(named(loads([[NONE], [SIX], [SIX]], [2])), [[NONE, SIX]]);
+  // Taken back: the first row returns, and with it what went along.
+  const back = loads([[NONE], [SIX], [NONE]]);
+  const [none, six] = [NONE, SIX].map((n) => back.raw.find((r) => r.raw.cells['Job Name'] === n).row_id);
+  assert.deepEqual(named(back), []); assert.deepEqual(named(back, [{ job_row_id: none, new_value: six }]), [[SIX, NONE]]);
+  assert.deepEqual(named(back, [{ job_row_id: none, new_value: six }, { job_row_id: six, new_value: none }]), [[SIX, NONE]], 'and the row it left stays off the list');
+});
+
+/** A database after the load, with everything the portal can keep on the first row. */
+function renamedDb(over = {}) {
+  const { raw, runs } = loads([[NONE], [SIX]]);
+  const pairs = followPairs(raw, runs);
+  const [{ from, to }] = pairs;
+  const rows = raw.map(productionJobFrom).map((r) => ({ id: r.source_row_id, origin: 'sheet', deal_id: null, ...r, ...(r.source_row_id === from ? { removed_at: at(1) } : {}) }));
+  const [oldRef, newRef] = [from, to].map((id) => rows.find((r) => r.source_row_id === id).job_ref);
+  const db = fresh({
+    dev_production_jobs: rows, dev_job_step_ticks: [{ job_row_id: from, job_ref: oldRef, step: 'CNC', done: true }], dev_job_step_events: [{ job_row_id: from }], dev_hardware_parts: [{ id: 1, order_source_row_id: 'c1', job_ref: oldRef }],
+    dev_job_details: [{ job_row_id: from, paint_color: 'Blue' }], dev_job_orders: [{ id: 'o1', job_row_id: from, kind: 'doors', due_on: '2027-02-01' }, { id: 'o2', job_row_id: from, kind: 'materials', arrived_on: '2027-01-03' }],
+    dev_job_visits: [{ id: 'v1', job_row_id: from, removed_at: null }], dev_job_items: [{ id: 'i1', job_row_id: from, list: 'punch', text: 'x', done: false, removed_at: null }],
+    dev_job_links: [{ id: 'l1', job_ref: oldRef, system: 'hubspot_deal', external_id: '11', status: 'confirmed' }], dev_order_captures: [{ id: 'c1', job_ref: oldRef }],
+    dev_job_invoices: [{ id: 'n1', job_ref: oldRef, invoice_number: '6199', is_primary: true, source: 'manual', removed_at: null }], ...over,
+  });
+  const follow = async (d = db) => {
+    const moves = db.tables.dev_job_changes.filter((c) => c.field === 'moved_to');
+    return movePortalData({ supabase: d, tbl: (n) => `dev_${n}`, pairs: followPairs(raw, runs, moves), moves, jobs: new Map(rows.map((r) => [r.source_row_id, r])), who: 'Tester' });
+  };
+  return { db, from, to, oldRef, newRef, follow, rows };
+}
+const KEPT = ['details', 'orders', 'visits', 'items', 'step_ticks'];
+
+await check("a renamed sheet row: everything kept here goes along once, in writing, and the history stays", async () => {
+  const { db, from, to, newRef, follow } = renamedDb();
+  assert.equal(await follow(), 1);
+  for (const t of KEPT) assert.ok(db.tables[`dev_job_${t}`].every((r) => r.job_row_id === to), t);
+  for (const t of ['job_links', 'order_captures', 'hardware_parts', 'job_invoices', 'job_step_ticks']) assert.ok(db.tables[`dev_${t}`].every((r) => r.job_ref === newRef), t);
+  assert.deepEqual(db.tables.dev_job_invoices.map((i) => [i.invoice_number, i.is_primary, i.source]), [['6199', true, 'manual'], ['6104', false, 'sheet']]);
+  assert.equal(db.tables.dev_job_step_events[0].job_row_id, from);
+  assert.deepEqual(db.tables.dev_job_changes.map((c) => [c.job_row_id, c.field, c.old_value ?? c.new_value]), [[to, 'moved_from', from], [from, 'moved_to', to]]);
+  const before = structuredClone(db.tables);
+  assert.equal(await follow(), 0); assert.deepEqual(db.tables, before);
+  const late = await call(db, 'job-details', { rowId: from, changes: { note: 'x' } });
+  assert.equal(late.code, 409); assert.match(late.body.error, /Load the page again/);
+});
+
+await check('a renamed sheet row: a move that stops anywhere is finished by the next load', async () => {
+  for (let stop = 1; stop < 20; stop++) {
+    const { db, to, newRef, follow } = renamedDb();
+    let writes = 0;
+    const dying = { from: (name) => { const q = db.from(name); for (const op of ['insert', 'update', 'delete', 'upsert']) { const real = q[op]; q[op] = (...a) => { if (++writes >= stop) throw new Error('stopped'); return real(...a); }; } return q; } };
+    const ended = await follow(dying).then(() => true, () => false);
+    await follow();
+    for (const t of KEPT) assert.ok(db.tables[`dev_job_${t}`].every((r) => r.job_row_id === to), `${t} after ${stop}`);
+    assert.deepEqual(db.tables.dev_job_invoices.map((i) => [i.job_ref, i.invoice_number]), [[newRef, '6199'], [newRef, '6104']], `after ${stop}`);
+    assert.ok(db.tables.dev_hardware_parts.every((p) => p.job_ref === newRef), `parts after ${stop}`);
+    if (ended) { assert.ok(stop > 8); return; }
+  }
+  assert.fail('never got to the end');
+});
+
+await check('a renamed sheet row: nothing on the new row is replaced, and what stays behind is listed', async () => {
+  const { db, from, to, follow, rows } = renamedDb();
+  db.tables.dev_job_details.push({ job_row_id: to, paint_color: 'Red' });
+  db.tables.dev_job_orders.push({ id: 'o3', job_row_id: to, kind: 'doors', due_on: '2027-03-01' });
+  await follow();
+  assert.deepEqual(db.tables.dev_job_details.map((d) => [d.job_row_id === to, d.paint_color]), [[false, 'Blue'], [true, 'Red']]);
+  assert.deepEqual(db.tables.dev_job_orders.map((o) => [o.id, o.job_row_id === to]), [['o1', false], ['o2', true], ['o3', true]]);
+  const portal = await readPortal(db, (n) => `dev_${n}`);
+  const live = listOf(rows.filter((r) => !r.removed_at), portal);
+  const gone = await goneJobs(db, (n) => `dev_${n}`, live, portal);
+  assert.deepEqual(gone.map((j) => [j.rowId, j.gone]), [[from, true]]);
+});
+
+await check('a renamed sheet row: a label another job still goes by keeps its links', async () => {
+  const { db, oldRef, follow } = renamedDb();
+  db.tables.dev_production_jobs.push({ source_row_id: uid(9), job_ref: oldRef, removed_at: null });
+  await follow();
+  assert.equal(db.tables.dev_job_links[0].job_ref, oldRef);
+});
+
+await check('a job taken off the sheet stays with the office, with its open work, and can be finished off', async () => {
+  const db = fresh({ dev_production_jobs: [row(1), row(2, { removed_at: at(2) }), row(3, { removed_at: at(2) })], dev_job_details: [{ job_row_id: uid(2), stage: 'shop' }], dev_job_items: [{ id: uid(70), job_row_id: uid(2), list: 'punch', text: 'x', done: false, removed_at: null }] });
+  const portal = await readPortal(db, (n) => `dev_${n}`);
+  const live = listOf([row(1)], portal);
+  const list = applyPortal([...live, ...await goneJobs(db, (n) => `dev_${n}`, live, portal)], portal);
+  const s = officeSections(list, TODAY);
+  assert.deepEqual([s.gone, s.shop, s.back].map((l) => l.map((j) => j.jobRef)), [['#2'], [], []]);
+  assert.equal(s.gone[0].punch.length, 1); assert.equal(activeJobs(list, TODAY).some((j) => j.gone), false);
+  assert.equal((await call(db, 'item-tick', { id: uid(70), done: true })).code, 200);
+  assert.equal((await call(db, 'job-details', { rowId: uid(2), changes: { note: 'kept' } })).code, 200);
+  assert.equal((await call(db, 'order-arrived', { rowId: uid(2), kind: 'doors', done: true })).code, 404);
+});
+
+// ---- Found by the tester, 2026-12-24 ----------------------------------------------------------------------------------------
+
+await check('a visit added again after a lost answer is the same visit', async () => {
+  const db = fresh({ dev_production_jobs: [row(1)] });
+  for (const body of [{ id: uid(60), rowId: uid(1), changes: {} }, { id: uid(61), jobLabel: 'Old sample', changes: {} }]) {
+    await call(db, 'visit-save', body);
+    const again = await call(db, 'visit-save', body);
+    assert.equal(again.code, 200); assert.equal(again.body.visit.id, body.id);
+  }
+  assert.equal(db.tables.dev_job_visits.length, 2);
+  assert.equal((await call(db, 'visit-save', { id: uid(61), jobLabel: 'Old sample, Oak St', changes: {} })).body.visit.label, 'Old sample, Oak St');
+});
+
+await check('an old or finished job with a return visit or a punch item is only its punch list, whatever was ticked before', () => {
+  const [job] = listOf([row(1, { steps: { ...row(1).steps, 'Body Cut': true } })]);
+  const stepTicks = { 'Edge banded': { at: '2026-12-01T10:00:00Z', done: true } };
+  const punch = [{ id: 'a', text: 'x', done: false }];
+  for (const over of [{ inShop: false }, { stage: 'finished' }]) for (const work of [{ punch }, { visit: { on: null } }, { punch: [{ ...punch[0], done: true }], visit: { on: null } }]) {
+    const j = { ...job, stage: null, stepTicks, ...over, ...work };
+    assert.equal(jobStations(j).current, 'out');
+    assert.equal(jobStations(j).stations.slice(0, -1).every((s) => s.state === 'done'), true);
+    assert.deepEqual(jobNeeds(j, TODAY), []); assert.deepEqual(missingOf(j, TODAY), []);
+  }
+  // Really in the shop, with ticks: stays where it is.
+  for (const over of [{ stage: 'shop', inShop: true }, { stage: null, inShop: true }, { stage: null, inShop: null }]) assert.equal(jobStations({ ...job, stepTicks, ...over, punch, visit: { on: null } }).current, 'paperwork');
+});
+
+await check('finished is refused while a return visit is open', async () => {
+  const db = fresh({ dev_production_jobs: [row(1)] });
+  const finish = () => call(db, 'job-details', { rowId: uid(1), changes: { stage: 'finished' } });
+  await call(db, 'visit-save', { id: uid(60), rowId: uid(1), changes: {} });
+  assert.equal((await finish()).code, 409);
+  await call(db, 'visit-save', { id: uid(60), changes: { done: true } });
+  assert.equal((await finish()).code, 200);
+});
+
+await check('"Wood here" and the materials line agree both ways', () => {
+  const make = (steps, order) => listOf([row(1, { steps: { ...row(1).steps, 'Paperwork In Shop': true, ...steps } })], { ...EMPTY, orders: order ? [{ job_row_id: uid(1), kind: 'materials', ...order }] : [] })[0];
+  const late = { due_on: '2027-01-02' };
+  const says = (j) => [jobNeeds(j, TODAY).some((n) => n.kind === 'materials'), missingOf(j, TODAY).some((m) => m.key === 'materials')];
+  assert.deepEqual(says(make({}, late)), [true, true]);
+  assert.deepEqual(says(make({ [WOOD]: true }, late)), [false, false]);
+  assert.deepEqual(says(make({ [WOOD]: true })), [false, false]);
+  assert.equal(orderLines(make({ [WOOD]: true }, late))[0].byTick, true);
+  assert.equal(orderState(orderLines(make({ [WOOD]: true }, { arrived_on: '2027-01-02', short_note: 'two sheets' }))[0], TODAY), 'short', 'a shortage is never hidden by the tick');
+  assert.equal(jobStations(make({}, { arrived_on: '2027-01-02' })).current, 'cut');
+});
+
+await check('"Here" and Undo leave a sheet job as the sheet has it, also when its date has passed', async () => {
+  const db = fresh({ dev_production_jobs: [row(1, { paint_ordered: true, doors_arrive_on: '2026-01-05' })] });
+  const line = async (kind) => { const p = await readPortal(db, (n) => `dev_${n}`); return listOf(db.tables.dev_production_jobs, p)[0].orders.find((o) => o.kind === kind); };
+  for (const kind of ['materials', 'doors', 'hardware']) {
+    const before = await line(kind);
+    for (const done of [true, false]) assert.equal((await call(db, 'order-arrived', { rowId: uid(1), kind, done })).code, 200);
+    assert.deepEqual(await line(kind), before, kind);
+  }
+  await call(db, 'order-save', { rowId: uid(1), kind: 'doors', changes: { orderedOn: '2025-12-20' } });
+  assert.equal(orderState(await line('doors'), TODAY), 'coming', "the sheet's date is not called late because another field was filled in");
+  await call(db, 'order-save', { rowId: uid(1), kind: 'doors', changes: { dueOn: '2026-01-06' } });
+  assert.equal(orderState(await line('doors'), TODAY), 'late');
+});
+
+await check('"Here" from an old screen never clears a shortage it did not show', async () => {
+  const db = fresh({ dev_production_jobs: [row(1)] });
+  const tap = (done, seen) => call(db, 'order-arrived', { rowId: uid(1), kind: 'doors', done, seen });
+  assert.equal((await tap(true, 'not here')).code, 200); assert.equal((await tap(true, 'not here')).code, 200, 'a repeat after a lost answer');
+  await call(db, 'order-save', { rowId: uid(1), kind: 'doors', changes: { shortNote: 'Two doors' } });
+  for (const done of [true, false]) assert.equal((await tap(done, 'here')).code, 409);
+  assert.equal(db.tables.dev_job_orders[0].short_arrived_on, null);
+  const now = orderLine('doors', db.tables.dev_job_orders[0], {});
+  assert.equal((await tap(true, orderSeen(now))).body.order.shortArrivedOn !== null, true);
+});
+
+await check('two first saves on one order line both stay', async () => {
+  const db = fresh({ dev_production_jobs: [row(1)] });
+  const save = (changes) => call(db, 'order-save', { rowId: uid(1), kind: 'doors', changes });
+  await Promise.all([save({ orderedOn: '2026-01-02' }), save({ dueOn: '2027-02-02' })]);
+  assert.deepEqual(db.tables.dev_job_orders.map((o) => [o.ordered_on, o.due_on]), [['2026-01-02', '2027-02-02']]);
+});
+
+await check("a visit's new day asks the customer again", async () => {
+  const db = fresh({ dev_production_jobs: [row(1)] });
+  const save = async (changes) => (await call(db, 'visit-save', { id: uid(60), rowId: uid(1), changes })).body.visit.confirmed;
+  assert.equal(await save({ on: '2027-01-12', confirmed: true }), true);
+  assert.equal(await save({ time: '9 am' }), true); assert.equal(await save({ on: '2027-01-12' }), true);
+  assert.equal(await save({ on: '2027-01-14' }), false);
+  assert.equal(await save({ on: '2027-01-15', confirmed: true }), true);
+});
+
+await check('hardware: the shop\'s day for an evening photo, a second number, and nothing "not ordered" that is on the job', async () => {
+  assert.equal(sheetLine('hardware', { hardware: [{ captured: { at: '2027-01-11T03:00:00Z' } }] }).orderedOn, '2027-01-10');
+  const mine = row(1, { origin: 'portal', job_ref: '#7001', job_number: '7001', job_name: '# 7001 / 7002 - Sample' });
+  assert.equal(portalAliases(new Map(), [mine]).get('#7002'), '#7001');
+  assert.equal(portalAliases(new Map(), [mine, row(7002)]).has('#7002'), false, 'a job of its own');
+  const db = fresh({ dev_production_jobs: [mine], dev_order_captures: [{ id: 'c', job_ref: '#7002', status: 'saved', created_at: '2027-01-11T03:00:00Z', saved_at: null, removed_at: null }] });
+  assert.equal((await call(db, 'order-save', { rowId: uid(1), kind: 'hardware', changes: { dueOn: '2027-02-02' } })).body.order.orderedOn, '2027-01-10');
+  const [job] = listOf([row(1, { steps: { ...row(1).steps, 'Doors Hinged': true } })]);
+  assert.equal(missingOf(job, TODAY).some((m) => ['hardware', 'doors'].includes(m.key)), false);
+  assert.equal(missingOf({ ...job, steps: { ...job.steps, 'Doors Hinged': false } }, TODAY).some((m) => m.key === 'doors'), true);
 });
 
 await check('small ones', () => {

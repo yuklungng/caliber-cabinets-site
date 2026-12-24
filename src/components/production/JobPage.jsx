@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { orderState } from './shopStages.js';
+import { jobStations, orderLines, orderState } from './shopStages.js';
 import { ORDER_LABELS, isInstalled, missingOf, nameParts, openInstall, showDay, stationOf } from './jobRules.js';
 import { FactIcon, StationIcon } from './shopIcons.jsx';
 import { todayIso } from './weekSchedule.js';
+import { newId } from './usePortalJobs.js';
 import './officeJobs.css';
 
 // One job on one page: dates, colors, what to order, people, punch list and return visits. Each field saves itself when it is
@@ -18,11 +19,11 @@ export function SaveState({ saver }) {
 export function NotSavedBar({ saver }) {
   if (!saver.failed.length) return null;
   return (
-    <div className="oj-alarm" role="alert" style={{ margin: '0 0 12px' }}>
+    <div className="oj oj-notsaved"><div className="oj-alarm" role="alert">
       <span>! Not saved: {saver.failed.map((f) => `${f.label} (${f.error})`).join(', ')}</span>
       <button type="button" className="oj-btn" onClick={saver.retry}>Try again</button>
       <button type="button" className="oj-btn" onClick={saver.dismiss}>Undo my change</button>
-    </div>
+    </div></div>
   );
 }
 
@@ -31,6 +32,7 @@ export function Field({ label, value, onSave, type = 'text', lines, today, max =
   const [draft, setDraft] = useState(null);
   const [failed, setFailed] = useState(false);
   const saved = value ?? '';
+  if (failed && (draft === null || draft === saved)) { setFailed(false); setDraft(null); } // "Try again" saved it
   const send = async (v) => {
     const ok = await onSave(type === 'date' ? v || null : v);
     setFailed(!ok);
@@ -66,6 +68,7 @@ const STATE_WORDS = { none: 'None needed', here: 'Here', short: 'Something missi
 const ICON = { materials: 'materials', hardware: 'hardware', doors: 'door' };
 
 function OrderLine({ job, line, ops, today }) {
+  const here = line.here && !line.byTick;
   const state = orderState(line, today);
   const label = ORDER_LABELS[line.kind];
   const save = (field, name) => (v) => ops.order(job, line.kind, { [field]: v }, `${label}, ${name}`);
@@ -74,6 +77,7 @@ function OrderLine({ job, line, ops, today }) {
       <header>
         <FactIcon name={ICON[line.kind]} size={34} />
         <strong>{label}</strong><span className={`oj-chip${state === 'late' || state === 'short' ? ' late' : state === 'here' ? ' good' : ''}`}>{state === 'here' ? '✓ ' : state === 'late' || state === 'short' ? '! ' : ''}{STATE_WORDS[state]}</span>
+        {line.byTick && <span className="oj-note">Ticked in the shop: Wood here</span>}
         {!line.here && <Check on={line.notNeeded} onChange={save('notNeeded', 'none needed')}>None needed</Check>}
       </header>
       {!line.notNeeded && (
@@ -83,7 +87,7 @@ function OrderLine({ job, line, ops, today }) {
           <Field type="date" label="Came in" value={line.arrivedOn} onSave={save('arrivedOn', 'came in')} today />
         </div>
       )}
-      {line.here && !line.notNeeded && <div className="oj-row">
+      {here && !line.notNeeded && <div className="oj-row">
         <Field label="Something missing?" value={line.shortNote} onSave={save('shortNote', 'what is missing')} max={200} />
         {line.shortNote && <Check on={Boolean(line.shortArrivedOn)} onChange={(v) => save('shortArrivedOn', 'the rest came in')(v ? today : null)}>The rest came in</Check>}
       </div>}
@@ -91,10 +95,21 @@ function OrderLine({ job, line, ops, today }) {
   );
 }
 
-function AddLine({ label, placeholder, onAdd, max = 300 }) {
-  const [text, setText] = useState('');
+// A line keeps its id until it is saved, so adding it again after a failure can never make two of it. has(id): it is saved.
+function AddLine({ label, placeholder, has, onAdd, max = 300 }) {
+  const [draft, setDraft] = useState(() => ({ id: newId(), text: '', sent: null }));
+  const { id, text } = draft;
+  const setText = (v) => setDraft((d) => ({ ...d, text: v }));
+  if (has(id)) setDraft({ id: newId(), text: text.trim() === draft.sent ? '' : text, sent: null }); // "Try again" saved it
+  async function add(e) {
+    e.preventDefault();
+    const t = text.trim();
+    if (!t) return;
+    setDraft({ id: newId(), text: '', sent: null }); // the next line can be typed while this one is saved
+    if (!(await onAdd(t, id))) setDraft((now) => (now.text ? now : { id, text: t, sent: t }));
+  }
   return (
-    <form className="oj-field" onSubmit={async (e) => { e.preventDefault(); const t = text.trim(); if (!t) return; setText(''); if (!(await onAdd(t))) setText((now) => now || t); }}>
+    <form className="oj-field" onSubmit={add}>
       <span className="oj-with"><input type="text" aria-label={label} placeholder={placeholder} maxLength={max} value={text} onChange={(e) => setText(e.target.value)} /><button type="submit" className="oj-btn" disabled={!text.trim()}>Add</button></span>
     </form>
   );
@@ -110,13 +125,15 @@ export function Items({ place, items, ops }) {
           <button type="button" className="oj-x" aria-label={`Take off the list: ${i.text}`} title="Take off the list" onClick={() => ops.removeItem(place, i)}>×</button>
         </div>
       ))}
-      <AddLine label="Add to the punch list" placeholder="What is to fix or bring" onAdd={(text) => ops.item({ ...place, text })} />
+      <AddLine label="Add to the punch list" placeholder="What is to fix or bring" has={(id) => items.some((i) => i.id === id)} onAdd={(text, id) => ops.item({ ...place, id, text })} />
     </>
   );
 }
 
 export function Visit({ visit, rowId = null, ops, children }) {
+  const [removing, setRemoving] = useState(false);
   const save = (field, name) => (v) => ops.visit({ rowId, id: visit.id, changes: { [field]: v }, label: `Return visit, ${name}` });
+  const left = visit.done ? 0 : (visit.items ?? []).filter((i) => !i.done).length; // its own list; a job's list stays on the job
   return (
     <div className="oj-visit">
       {visit.label && !rowId && <strong>{visit.label}</strong>}
@@ -129,9 +146,15 @@ export function Visit({ visit, rowId = null, ops, children }) {
       <div className="oj-row">
         <Check on={visit.confirmed} onChange={save('confirmed', 'confirmed')}>Customer confirmed</Check>
         <Check on={visit.partsReady} onChange={save('partsReady', 'parts ready')}>Parts ready</Check>
-        <Check on={visit.done} onChange={save('done', 'visit done')}>Visit done</Check>
-        <button type="button" className="oj-btn plain" onClick={() => ops.removeVisit(rowId, visit.id)}>Remove visit</button>
+        <Check on={visit.done} disabled={left > 0} onChange={save('done', 'visit done')}>Visit done</Check>
+        {left > 0 && <span className="oj-note">{left} still to do</span>}
+        {!removing && <button type="button" className="oj-btn plain" onClick={() => setRemoving(true)}>Remove visit</button>}
       </div>
+      {removing && <div className="oj-row" role="group" aria-label="Remove this visit?">
+        <strong>{visit.items?.length ? 'Remove this visit and its list?' : 'Remove this visit?'}</strong>
+        <button type="button" className="oj-btn" onClick={() => setRemoving(false)}>Keep it</button>
+        <button type="button" className="oj-btn go" onClick={() => ops.removeVisit(rowId, visit.id)}>Remove</button>
+      </div>}
       {children}
     </div>
   );
@@ -149,35 +172,40 @@ export default function JobPage({ job, current, ops, saver, datesKnown, onBack, 
   const { who, rooms, number } = nameParts(job);
   const at = stationOf(job);
   const visit = openInstall(job);
-  const missing = current ? missingOf(job, today, { datesKnown }) : [];
+  const missing = current && !job.gone ? missingOf(job, today, { datesKnown }) : [];
   const date = (on, text) => (on ? showDay(on) : text || '');
   const [delivery, install] = [date(visit?.deliveryOn, visit?.deliveryText), date(visit?.installOn, visit?.installText)];
   const save = (field, label) => (v) => ops.details(job, { [field]: v }, label);
   const visits = job.visits ?? [];
-  const showPunch = !current || isInstalled(job) || at?.key === 'out' || job.punch.length > 0 || visits.length > 0;
+  const back = isInstalled(job);
+  const bySelf = jobStations({ ...job, visit: null, punch: [{ done: true }] }).current === null;
+  const [visitId, setVisitId] = useState(newId); // of the next return visit: the same one until it is saved
+  if (visits.some((v) => v.id === visitId)) setVisitId(newId());
+  const showPunch = !current || job.gone || back || at?.key === 'out' || job.punch.length > 0 || visits.length > 0;
+  // Always at the same place in the tree, so what is being typed stays when the job turns into one that is going back.
   const punch = (
-    <section className="oj-box wide">
+    <section className="oj-box wide" style={back ? { order: -1 } : undefined}>
       <h3>Punch list and going back</h3>
       <Items place={{ rowId: job.rowId }} items={job.punch} ops={ops} />
       {visits.map((v) => <Visit key={v.id} visit={v} rowId={job.rowId} ops={ops} />)}
-      <div><button type="button" className="oj-btn" disabled={saver.pending > 0} onClick={() => ops.visit({ rowId: job.rowId })}>+ Return visit</button></div>
+      <div><button type="button" className="oj-btn" disabled={saver.pending > 0} onClick={() => ops.visit({ rowId: job.rowId, id: visitId })}>+ Return visit</button></div>
     </section>
   );
   return (
     <div className="oj">
       <div className="oj-top"><button type="button" className="oj-btn" onClick={onBack}>‹ Back</button><SaveState saver={saver} /></div>
-      <NotSavedBar saver={saver} />
+      {job.gone && <p className="oj-gone">This job is no longer on the sheet. What was kept here for it is below.</p>}
       <div className="oj-title">
         <div><h2>{who}</h2><small>{[rooms, number && `# ${number}`].filter(Boolean).join(' · ')}</small></div>
         <div className="oj-row">
           {job.stage === 'ready' ? <><span className="oj-at">Ready to start</span><button type="button" className="oj-btn go" onClick={() => save('stage', 'Put in the shop')('shop')}>Put in the shop</button></>
-            : current && at ? <span className="oj-at"><StationIcon station={at.key} size={32} /> {isInstalled(job) ? 'Installed, going back' : `In the shop: ${at.label}`}</span> : <span className="oj-at">✓ Finished</span>}
+            : job.gone ? <span className="oj-at">Not on the sheet</span>
+              : current && at ? <span className="oj-at"><StationIcon station={at.key} size={32} /> {back ? 'Installed, going back' : `In the shop: ${at.label}`}</span> : <span className="oj-at">✓ Finished</span>}
         </div>
         {missing.length > 0 && <div><p className="oj-note" style={{ marginBottom: '4px' }}>Still missing</p><Missing list={missing} /></div>}
       </div>
       <div className="oj-grid" key={saver.resets}>
-        {isInstalled(job) && showPunch && punch}
-        {!(current && isInstalled(job)) && <section className="oj-box">
+        {!(current && back) && <section className="oj-box">
           <h3>Dates</h3>
           {delivery || install ? <div className="oj-dates"><div><span className="oj-note">Delivery</span><strong>{delivery || 'Not set'}</strong></div><div><span className="oj-note">Install</span><strong>{install || 'Not set'}</strong></div></div>
             : <p>{datesKnown ? 'No date yet.' : 'The dates could not be read just now.'}</p>}
@@ -190,10 +218,10 @@ export default function JobPage({ job, current, ops, saver, datesKnown, onBack, 
             <Field label="Edge band" value={job.pvcTapeColor} onSave={save('pvcTapeColor', 'Edge band color')} max={200} />
           </> : <><Fact label="Paint or stain">{job.paintColor || 'Not written down'}</Fact><Fact label="Edge band">{job.pvcTapeColor || 'Not written down'}</Fact></>}
         </section>
-        {current && !isInstalled(job) && (
+        {current && (!back || job.gone) && (
           <section className="oj-box wide">
             <h3>What has to come in</h3>
-            {job.orders.map((o) => <OrderLine key={o.kind} job={job} line={o} ops={ops} today={today} />)}
+            {orderLines(job).map((o) => <OrderLine key={o.kind} job={job} line={o} ops={ops} today={today} />)}
           </section>
         )}
         <section className="oj-box wide">
@@ -210,16 +238,16 @@ export default function JobPage({ job, current, ops, saver, datesKnown, onBack, 
             </div>
           ) : <><Fact label="Address">{job.address || 'Not written down'}</Fact><Fact label="Contact">{job.contact}</Fact><Fact label="Installer">{job.installer}</Fact><Fact label="Note">{job.note}</Fact></>}
         </section>
-        {!isInstalled(job) && showPunch && punch}
+        {showPunch && punch}
         {children}
-        {(job.stage === 'finished' || (current && job.stage !== 'ready')) && (
+        {!job.gone && (job.stage === 'finished' || (current && job.stage !== 'ready')) && (
           <details className="oj-more" style={{ gridColumn: '1 / -1' }}>
             <summary>Move this job</summary>
             <div className="oj-row">
               {job.stage === 'finished' ? <button type="button" className="oj-btn" onClick={() => save('stage', 'Put back in the shop')('shop')}>Put back in the shop</button> : <>
                 <button type="button" className="oj-btn" onClick={() => save('stage', 'Back to ready')('ready')}>Not in the shop yet</button>
                 <button type="button" className="oj-btn" onClick={() => save('stage', 'Finished')('finished')}>Finished</button>
-                <span className="oj-note">A job finishes by itself when its punch list is done.</span></>}
+                <span className="oj-note">{bySelf ? 'It finishes by itself when its punch list and return visits are done.' : 'The shop finishes it by ticking “Punch list” on the touchscreen.'}</span></>}
             </div>
           </details>
         )}

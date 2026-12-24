@@ -3,7 +3,8 @@ import { openPunch } from './shopStages.js';
 import { isInstalled, missingOf, nameParts, openInstall, showDay, stationOf } from './jobRules.js';
 import { StationIcon } from './shopIcons.jsx';
 import { todayIso } from './weekSchedule.js';
-import { Items, Missing, NotSavedBar, SaveState, Visit } from './JobPage.jsx';
+import { Items, Missing, SaveState, Visit } from './JobPage.jsx';
+import { newId } from './usePortalJobs.js';
 import './officeJobs.css';
 
 // What the office opens on: the jobs being worked on, in three groups, each saying only what it still misses. Old jobs are
@@ -68,24 +69,39 @@ function Group({ title, count, children }) {
   return <section className="oj-group"><header><h2>{title}</h2><span>{count}</span></header><div className="oj-cards">{children}</div></section>;
 }
 
-function LooseVisit({ visit, ops }) {
-  const [open, setOpen] = useState(false);
-  const left = visit.items.filter((i) => !i.done).length;
-  if (open) return <Visit visit={visit} ops={ops}><Items place={{ visitId: visit.id }} items={visit.items} ops={ops} /><div><button type="button" className="oj-btn" onClick={() => setOpen(false)}>Close</button></div></Visit>;
+// A job that left the sheet with something still kept here for it.
+function GoneRow({ job, onOpen }) {
+  const left = openPunch(job);
+  const going = job.visits.find((x) => !x.done);
   return (
-    <button type="button" className="oj-card" onClick={() => setOpen(true)}>
-      <span className="oj-name"><strong>{visit.label}</strong><small>Not in the job list</small></span>
-      <span className="oj-side">{visit.on && <span><small>Going back</small><b>{showDay(visit.on)}</b></span>}</span>
-      <span className="oj-chips"><span className="oj-chip">{left} to do</span>{!visit.on && <span className="oj-chip">No day set</span>}</span>
+    <button type="button" className="oj-card" onClick={() => onOpen(job.id)}>
+      <Name {...nameParts(job)} />
+      <span className="oj-side">{going?.on && <span><small>Going back</small><b>{showDay(going.on)}</b></span>}</span>
+      <span className="oj-chips">{left > 0 && <span className="oj-chip">{left} to do</span>}{going && !going.on && <span className="oj-chip">Return visit, no day set</span>}{!left && !going && <span className="oj-chip">Nothing left to do</span>}</span>
     </button>
   );
 }
 
-function AddVisit({ ops }) {
+function LooseVisit({ visit, ops, resets }) {
+  const [open, setOpen] = useState(false);
+  const left = visit.items.filter((i) => !i.done).length;
+  if (open) return <Visit key={resets} visit={visit} ops={ops}><Items place={{ visitId: visit.id }} items={visit.items} ops={ops} /><div><button type="button" className="oj-btn" onClick={() => setOpen(false)}>Close</button></div></Visit>;
+  return (
+    <button type="button" className="oj-card" onClick={() => setOpen(true)}>
+      <span className="oj-name"><strong>{visit.label}</strong><small>Not in the job list</small></span>
+      <span className="oj-side">{visit.on && <span><small>Going back</small><b>{showDay(visit.on)}</b></span>}</span>
+      <span className="oj-chips">{visit.done && <span className="oj-chip good">✓ Done</span>}<span className="oj-chip">{left} to do</span>{!visit.on && <span className="oj-chip">No day set</span>}</span>
+    </button>
+  );
+}
+
+function AddVisit({ ops, has }) {
   const [name, setName] = useState(null);
+  const [id, setId] = useState(newId); // the same one until it is saved
+  if (has(id)) { setId(newId()); setName(null); }
   if (name === null) return <div><button type="button" className="oj-btn" onClick={() => setName('')}>+ Visit to a job that is not listed</button></div>;
   return (
-    <form className="oj-field" onSubmit={async (e) => { e.preventDefault(); if (name.trim() && await ops.visit({ jobLabel: name.trim() })) setName(null); }}>
+    <form className="oj-field" onSubmit={async (e) => { e.preventDefault(); if (name.trim()) await ops.visit({ id, jobLabel: name.trim() }); }}>
       <span>Customer</span>
       <span className="oj-with"><input type="text" autoFocus maxLength={200} aria-label="Customer" value={name} onChange={(e) => setName(e.target.value)} /><button type="submit" className="oj-btn go" disabled={!name.trim()}>Add</button><button type="button" className="oj-btn" onClick={() => setName(null)}>Cancel</button></span>
     </form>
@@ -119,12 +135,14 @@ export function PunchImport({ portal, onDone }) {
 export default function OfficeJobs({ sections, looseVisits, portal, datesKnown, onOpen, onStarted }) {
   const today = todayIso();
   const { deals, error } = portal.ready;
-  const { ready, shop, back } = sections;
-  const loose = looseVisits.filter((v) => !v.done);
+  const { ready, shop, back, gone } = sections;
+  const isLeft = (v) => !v.done || v.items.some((i) => !i.done);
+  const loose = looseVisits.filter(isLeft);
+  const past = looseVisits.filter((v) => !isLeft(v));
+  const visitRow = (v) => <LooseVisit key={v.id} visit={v} ops={portal.ops} resets={portal.saver.resets} />;
   const row = (j) => <JobRow key={j.id} job={j} today={today} datesKnown={datesKnown} onOpen={onOpen} />;
   return (
     <div className="oj">
-      <NotSavedBar saver={portal.saver} />
       <SaveState saver={portal.saver} />
       <Group title="Ready to start" count={deals ? deals.length + ready.length : ready.length || '…'}>
         {error && <div className="oj-alarm" role="alert"><span>! {deals ? error : `New jobs could not be checked: ${error}`}</span><button type="button" className="oj-btn" onClick={portal.loadReady}>Check again</button></div>}
@@ -138,10 +156,15 @@ export default function OfficeJobs({ sections, looseVisits, portal, datesKnown, 
       </Group>
       <Group title="Going back" count={back.length + loose.length}>
         {back.map(row)}
-        {loose.map((v) => <LooseVisit key={v.id} visit={v} ops={portal.ops} />)}
+        {loose.map(visitRow)}
         {!back.length && !loose.length && <p className="oj-empty">No return visits.</p>}
-        <AddVisit ops={portal.ops} />
+        <AddVisit key={portal.saver.resets} ops={portal.ops} has={(id) => looseVisits.some((v) => v.id === id)} />
+        {past.length > 0 && <details className="oj-more"><summary>Visits done, not in the job list ({past.length})</summary><div>{past.map(visitRow)}</div></details>}
       </Group>
+      {gone.length > 0 && <Group title="No longer on the sheet" count={gone.length}>
+        <p className="oj-note">Their line was taken off the sheet or changed. What was kept here for them is still here.</p>
+        {gone.map((j) => <GoneRow key={j.id} job={j} onOpen={onOpen} />)}
+      </Group>}
     </div>
   );
 }

@@ -72,10 +72,21 @@ export const ORDER_KINDS = ['materials', 'hardware', 'doors'];
 export function orderState(line, today) {
   if (line.notNeeded) return 'none';
   if (line.here) return line.shortNote && !line.shortArrivedOn ? 'short' : 'here';
-  if (line.dueOn && line.dueOn < today && !line.fromSheet) return 'late';
+  if (line.dueOn && line.dueOn < today && !line.fromSheet && !line.dueFromSheet) return 'late';
   return line.dueOn || line.dueText || line.orderedOn || line.ordered ? 'coming' : 'unordered';
 }
 const orderIn = (job, kind) => (job?.orders ?? []).some((o) => o.kind === kind && !o.fromSheet && ['here', 'none'].includes(orderState(o, '')));
+
+/** What a screen shows of an order line coming in, sent along with a tap: the server refuses a tap on something older. */
+export const orderSeen = (line) => (line.notNeeded ? 'none' : !line.here ? 'not here' : line.shortNote && !line.shortArrivedOn ? `short: ${line.shortNote}` : 'here');
+
+export const WOOD = 'Materials Checked';
+/**
+ * The job's order lines as the screens show them. "Wood here" and the materials line say the same thing: ticking the step makes the line
+ * here (byTick), as a line that is here counts as the step (jobStations).
+ */
+export const orderLines = (job) => (job?.orders ?? []).map((o) => (o.kind === 'materials' && !o.here && !o.notNeeded && job.steps?.[WOOD] === true
+  ? { ...o, here: true, byTick: true, fromSheet: false } : o));
 
 /** How many things on the job's punch list are still to do. */
 export const openPunch = (job) => (job?.punch ?? []).filter((i) => !i.done).length;
@@ -124,11 +135,15 @@ export function jobStations(job) {
   const byName = new Map(Object.entries(job?.steps ?? {}).map(([k, v]) => [norm(k), { name: k, done: v === true }]));
   const used = new Set(ORDERING_STEPS.map(norm));
   const punchLeft = openPunch(job);
+  const visit = Boolean(job?.visit); // a return visit that is not done yet
+  const left = punchLeft > 0 || visit;
+  const back = visit || (job?.punch ?? []).length > 0;
   // Jobs from before the Install ticks existed count as installed when the sheet marks every install completed.
   const installs = job?.installs ?? [];
-  // So does an old job someone goes back to: the sheet's boxes were often left open.
-  const old = job?.stage === 'finished' || (!job?.stage && job?.inShop === false && !Object.keys(job?.stepTicks ?? {}).length);
-  const installed = (installs.length > 0 && installs.every((e) => e.completed)) || (old && (job?.punch ?? []).length > 0);
+  // So does an old job someone goes back to: finished here, or above the sheet's "JOBS IN THE SHOP" heading, where the boxes
+  // were often left open. A job in the shop (stage 'shop', or below the heading) stays where its boxes say it is.
+  const old = job?.stage === 'finished' || (!job?.stage && job?.inShop === false);
+  const installed = (installs.length > 0 && installs.every((e) => e.completed)) || (old && back);
   const all = STATIONS.flatMap((s, si) => s.steps.map((def, i) => {
     const hit = byName.get(norm(def.name));
     if (!hit) return null;
@@ -136,12 +151,12 @@ export function jobStations(job) {
     const naHit = def.na ? byName.get(norm(def.na)) : null;
     if (naHit) used.add(norm(def.na));
     const na = naHit ? { name: naHit.name, on: naHit.done } : null;
-    return { si, i, def, name: hit.name, na, ticked: (hit.done || !!na?.on) && !(def.name === PUNCH_DONE && punchLeft) };
+    return { si, i, def, name: hit.name, na, ticked: (hit.done || !!na?.on) && !(def.name === PUNCH_DONE && left) };
   })).filter(Boolean);
   for (const a of all) {
     a.passed = !a.ticked && ((!!a.def.passed && all.some((b) => b.ticked && comesAfter(b, a))) || (!!a.def.order && orderIn(job, a.def.order))
       // Called back to a job that was already installed: only its punch list is left.
-      || (installed && (job.punch ?? []).length > 0 && (!punchLeft || a.def.name !== PUNCH_DONE)));
+      || (installed && back && (!left || a.def.name !== PUNCH_DONE)));
   }
   for (const a of all) a.done = a.ticked || a.passed;
   const tickedAt = (a) => job?.stepTicks?.[a.na?.on ? a.na.name : a.name]?.at ?? null;
@@ -153,11 +168,11 @@ export function jobStations(job) {
     const list = all.filter((a) => a.si === si);
     const steps = list.map((b) => {
       const before = b.done ? null : all.find((a) => !a.done && waitsFor(b, a));
-      const list = !before && !b.done && b.def.name === PUNCH_DONE && punchLeft > 0; // every item on the list comes first
+      const list = !before && !b.done && b.def.name === PUNCH_DONE && left; // every item and return visit comes first
       const undoFirst = b.done ? heldBy(b) : null;
       return {
         name: b.name, label: b.def.label ?? b.def.name, done: b.done, passed: b.passed, na: b.na,
-        locked: !!before || list, waitingFor: before ? before.def.label ?? before.def.name : list ? `${punchLeft} on the list` : null,
+        locked: !!before || list, waitingFor: before ? before.def.label ?? before.def.name : list ? (punchLeft ? `${punchLeft} on the list` : 'Return visit') : null,
         waitingAt: before ? STATIONS[before.si].key : list ? s.key : null, waitingName: before?.name ?? (list ? b.name : null),
         canUndo: b.ticked && !undoFirst,
         undoFirst: undoFirst ? { name: undoFirst.name, label: undoFirst.def.label ?? undoFirst.def.name, at: STATIONS[undoFirst.si].key } : null,
@@ -167,7 +182,7 @@ export function jobStations(job) {
     const line = list.filter((p) => !p.def.float);
     // A station with no boxes at all (blank cells on the sheet) cannot hold a job up.
     let done = (line.length > 0 || (si > 0 && s.key !== 'out')) && line.every((p) => p.done);
-    if (s.key === 'out' && !done) done = installed && !punchLeft;
+    if (s.key === 'out' && !done) done = installed && !left;
     return { key: s.key, label: s.label, short: s.short, detail: s.detail ?? null, steps, done };
   });
   // The shop often leaves step boxes unticked, so a job whose installs are all marked completed is finished
@@ -230,8 +245,8 @@ export const applyItem = (job, item) => ({ ...job, punch: (job.punch ?? []).map(
 export function activeJobs(jobs, today, recentDays = 120) {
   return (jobs ?? []).filter((j) => {
     const { current } = jobStations(j);
-    if (current === null || j.stage === 'ready') return false;
-    if (openPunch(j) || j.stage === 'shop') return true;
+    if (current === null || j.stage === 'ready' || j.gone) return false;
+    if (openPunch(j) || (j.visit && j.punch?.length) || j.stage === 'shop') return true;
     if (j.stage === 'finished') return false;
     if (j.inShop === true) return true;
     if (j.inShop === false) {
@@ -287,7 +302,7 @@ export const STUCK_DAYS = 7;
  */
 export function dueInfo(job, today) {
   // Somebody is going back: the day of the return visit, when one is set.
-  if (openPunch(job) && jobStations(job).current === 'out' && jobStations(job).stations.at(-1).steps.some((s) => s.name === 'Installed' && s.done)) {
+  if ((openPunch(job) || job.visit) && jobStations(job).current === 'out' && jobStations(job).stations.at(-1).steps.some((s) => s.name === 'Installed' && s.done)) {
     const on = job.visit?.on ?? null;
     return { kind: 'Visit', on, days: on ? daysBetween(today, on) : null, level: 'punch' };
   }
@@ -324,7 +339,7 @@ export function jobNeeds(job, today) {
   const crown = () => { if (at('assemble', 'out') && stations.some((s) => s.steps.some((x) => x.float && !x.done))) out.push({ kind: 'crown', on: null }); };
   if (job.orders) {
     if (stations.at(-1).steps.some((s) => s.name === 'Installed' && s.done)) return out; // it is in: nothing to wait for
-    for (const o of job.orders) {
+    for (const o of orderLines(job)) {
       const state = orderState(o, today);
       if (state === 'here' || state === 'none') continue;
       const wrong = !o.fromSheet && (state === 'late' || state === 'short'); // said by hand: shown wherever the job is

@@ -1,5 +1,5 @@
 // Pure rules for the office's job screens: which jobs are current work, and what each one is still missing. Read-only.
-import { activeJobs, byInstallDate, jobStations, openPunch, orderState } from './shopStages.js';
+import { activeJobs, byInstallDate, jobStations, openPunch, orderLines, orderState } from './shopStages.js';
 
 export const ORDER_LABELS = { materials: 'Materials', hardware: 'Hardware', doors: 'Doors, drawer boxes, fronts' };
 
@@ -36,9 +36,11 @@ const openVisits = (job) => (job.visits ?? []).filter((v) => !v.done);
 
 /**
  * The jobs being worked on: { ready, shop, back }. ready: taken in but not in the shop yet. back: installed, and someone has
- * to go back. Everything else is history and is found by searching.
+ * to go back. gone: no longer on the sheet, with something still kept here. Everything else is history and is found by searching.
  */
-export function officeSections(jobs, today) {
+export function officeSections(all, today) {
+  const jobs = all.filter((j) => !j.gone);
+  const isOpen = (j) => Number(Boolean(openPunch(j) || openVisits(j).length));
   const active = new Set(activeJobs(jobs, today).map((j) => j.id));
   const back = jobs.filter((j) => j.stage !== 'ready' && (openPunch(j) || openVisits(j).length) && (isInstalled(j) || !active.has(j.id)));
   const backIds = new Set(back.map((j) => j.id));
@@ -47,6 +49,7 @@ export function officeSections(jobs, today) {
     ready: jobs.filter((j) => j.stage === 'ready'),
     shop: byInstallDate(jobs.filter((j) => active.has(j.id) && !backIds.has(j.id)), today),
     back: back.sort((a, b) => day(a).localeCompare(day(b))),
+    gone: all.filter((j) => j.gone).sort((a, b) => isOpen(b) - isOpen(a) || day(a).localeCompare(day(b))),
   };
 }
 
@@ -65,7 +68,8 @@ export function missingOf(job, today, { datesKnown = true } = {}) {
   if (datesKnown && !(visit?.deliveryOn || visit?.installOn || visit?.deliveryText || visit?.installText)) {
     out.push({ key: 'date', text: job.hasDeal === false ? 'No date: link the deal first' : 'Set the date in Financial' });
   }
-  for (const o of job.orders ?? []) {
+  const onIt = job.steps?.['Doors Hinged'] === true || job.steps?.['Hardware Installed'] === true; // doors and fronts are on
+  for (const o of orderLines(job)) {
     if (!until({ materials: 'finish', hardware: 'assemble', doors: 'assemble' }[o.kind])) continue;
     // Once it is cut, the materials were clearly there, written down or not.
     if (o.kind === 'materials' && !until('cut') && !o.orderedOn && !o.dueOn && !o.here) continue;
@@ -73,7 +77,7 @@ export function missingOf(job, today, { datesKnown = true } = {}) {
     const state = orderState(o, today);
     if (state === 'late') out.push({ key: o.kind, text: `${name} late`, late: true });
     if (state === 'short') out.push({ key: o.kind, text: `${name} short: ${o.shortNote}`, late: true });
-    if (state === 'unordered') out.push({ key: o.kind, text: `${name} not ordered` });
+    if (state === 'unordered' && !(onIt && o.kind !== 'materials')) out.push({ key: o.kind, text: `${name} not ordered` });
   }
   if (!job.paintColor && until('finish')) out.push({ key: 'paint', text: 'Paint color' });
   if (!job.pvcTapeColor && until('cut')) out.push({ key: 'edge', text: 'Edge band color' });

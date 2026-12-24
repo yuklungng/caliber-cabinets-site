@@ -5,7 +5,7 @@ import { NO_CROWN, NO_FACE_FRAMES } from './shopStages.js';
 import { officeSections, shortDealName } from './jobRules.js';
 import usePortalJobs from './usePortalJobs.js';
 import OfficeJobs, { PunchImport } from './OfficeJobs.jsx';
-import JobPage from './JobPage.jsx';
+import JobPage, { NotSavedBar } from './JobPage.jsx';
 import VendorsView from './VendorsView.jsx';
 import CaptureView from './CaptureView.jsx';
 import { captureCall, openCapturePhoto, openPhoto } from './captureLib.js';
@@ -843,9 +843,10 @@ function LoadSheets({ onLoaded }) {
       let note;
       try {
         const read = await call('sync', key);
+        // Also when the sheet did not change: a load that stopped halfway is finished here.
+        if (key !== 'punch_list') await call('normalize', key);
         if (read.skipped) note = 'no change';
         else {
-          if (key !== 'punch_list') await call('normalize', key);
           const w = read.written?.jobs ?? {};
           note = `${w.inserted ?? 0} new, ${w.updated ?? 0} changed, ${w.removed ?? 0} gone${w.waiting ? `, ${w.waiting} no longer on the sheet (load again to clear)` : ''}`;
         }
@@ -907,7 +908,7 @@ export default function ProductionView() {
   const setup = data?.setup === true;
   const portal = usePortalJobs({ setData, reload: loadJobs, enabled: setup && mode === 'office' });
   const saves = useRef(portal.saver);
-  const sectionsNow = useMemo(() => (setup ? officeSections(data.jobs, todayIso()) : { ready: [], shop: [], back: [] }), [data, setup]);
+  const sectionsNow = useMemo(() => (setup ? officeSections(data.jobs, todayIso()) : { ready: [], shop: [], back: [], gone: [] }), [data, setup]);
   const currentIds = useMemo(() => new Set(Object.values(sectionsNow).flat().map((j) => j.id)), [sectionsNow]);
 
   useEffect(() => {
@@ -1008,10 +1009,11 @@ export default function ProductionView() {
           ))}
         </div>
       </div>
+      <NotSavedBar saver={portal.saver} />
       {mode === 'shop' && <p style={{ margin: '0 0 12px', textAlign: 'right' }}><a href="/shop" style={{ color: '#78350f', fontSize: '15px', fontWeight: 600 }}>Open the shop touchscreen page</a></p>}
       {error && <p style={{ color: '#b91c1c' }}>Could not load jobs: {error}</p>}
       {!data && !error && <p style={{ color: '#6b7280', fontSize: '17px' }}>{'Loading jobs…'}</p>}
-      {data && capturing && <CaptureView jobs={data.jobs} onClose={() => setCapturing(false)} onSaved={loadJobs} />}
+      {data && capturing && <CaptureView jobs={data.jobs.filter((j) => !j.gone)} onClose={() => setCapturing(false)} onSaved={loadJobs} />}
       {data && !capturing && !(page && mode === 'office') && (
         <button type="button" onClick={() => setCapturing(true)} style={{ width: '100%', margin: '0 0 12px', padding: '12px', fontSize: '16px', fontWeight: '700', borderRadius: '10px', border: '2px solid #78350f', background: '#fff', color: '#78350f', cursor: 'pointer', minHeight: '48px' }}>
           Capture parts list{waiting > 0 && ` · ${waiting} waiting for review`}

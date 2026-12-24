@@ -918,6 +918,7 @@ export default function ProductionView() {
           ))}
         </div>
       </div>
+      {mode === 'shop' && <p style={{ margin: '0 0 12px', textAlign: 'right' }}><a href="/shop" style={{ color: '#78350f', fontSize: '15px', fontWeight: 600 }}>Open the shop touchscreen page</a></p>}
       {error && <p style={{ color: '#b91c1c' }}>Could not load jobs: {error}</p>}
       {!data && !error && <p style={{ color: '#6b7280', fontSize: '17px' }}>{'Loading jobs…'}</p>}
       {data && capturing && <CaptureView jobs={data.jobs} onClose={() => setCapturing(false)} onSaved={loadJobs} />}

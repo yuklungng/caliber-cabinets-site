@@ -2,6 +2,18 @@
 import { createClient } from '@supabase/supabase-js';
 
 /**
+ * The shop sign-in (admin_users.role = 'shop') is for the touchscreen everyone in the shop uses. It may call only the
+ * job list for the floor and the step ticks; to every other endpoint it is not signed in.
+ */
+export function shopMayCall(req) {
+  const path = String(req.url ?? '').split('?')[0];
+  if (path !== '/api/admin-settings') return false;
+  const { resource, action } = req.query ?? {};
+  if (resource === 'flags') return req.method === 'GET';
+  return resource === 'production' && ((action === 'shop-jobs' && req.method === 'GET') || (action === 'step-set' && req.method === 'POST'));
+}
+
+/**
  * Validates a Bearer token from the request.
  * Supports two mechanisms:
  *   1. ADMIN_PASSWORD env var (emergency backdoor, always works)
@@ -49,6 +61,10 @@ export async function checkAuth(req) {
     if (new Date(session.expires_at) < new Date()) {
       await supabase.from('admin_sessions').delete().eq('token', token);
       return { ok: false };
+    }
+
+    if (session.admin_users?.role === 'shop') {
+      return shopMayCall(req) ? { ok: true, isSuperAdmin: false, user: session.admin_users } : { ok: false };
     }
 
     return {

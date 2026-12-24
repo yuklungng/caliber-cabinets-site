@@ -1,0 +1,72 @@
+/* Shop touchscreen (/shop). Every rule sits under .st so nothing leaks into the public site or the portal. */
+.st { --paperwork: #475569; --cut: #c2410c; --build: #a16207; --finish: #7e22ce; --assemble: #0e7490; --out: #1d4ed8; --ink: #1c1917;
+  height: 100dvh; display: flex; flex-direction: column; background: #f5f0e8; color: var(--ink); font-family: system-ui, Roboto, sans-serif; overflow: hidden;
+  touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+.st button { font: inherit; color: inherit; cursor: pointer; }
+.st button:focus-visible { outline: 5px solid #1d4ed8; outline-offset: 3px; }
+.st .st-paperwork { --c: var(--paperwork); } .st .st-cut { --c: var(--cut); } .st .st-build { --c: var(--build); }
+.st .st-finish { --c: var(--finish); } .st .st-assemble { --c: var(--assemble); } .st .st-out { --c: var(--out); }
+.st-wait { margin: auto; font-size: 32px; }
+.st-offline { border: 0; background: #b91c1c; color: #fff !important; font-size: 22px !important; font-weight: 700 !important; padding: 16px; }
+
+.st-board { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; padding: 12px; }
+.st-col { display: flex; flex-direction: column; min-height: 0; background: #fff; border-radius: 18px; overflow: hidden; }
+.st-col header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: var(--c); color: #fff; font-size: 24px; font-weight: 800; }
+.st-col header b { margin-left: auto; font-size: 34px; }
+.st-cards { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 12px; overscroll-behavior: contain; }
+.st-card { text-align: left; background: #fff; border: 2px solid #e7e5e4; border-left: 12px solid #a8a29e; border-radius: 14px; padding: 12px; display: grid; gap: 10px; flex-shrink: 0; }
+.st-card.late { border-left-color: #b91c1c; } .st-card.now { border-left-color: #ea580c; } .st-card.soon { border-left-color: #eab308; } .st-card.ok { border-left-color: #16a34a; }
+.st-card-name { font-size: 22px; font-weight: 800; line-height: 1.15; overflow-wrap: anywhere; }
+.st-due { display: inline-flex; align-items: center; gap: 10px; border-radius: 12px; padding: 8px 12px; font-size: 18px; background: #e7e5e4; }
+.st-due b, .st-due i { display: block; font-style: normal; line-height: 1.2; }
+.st-due.late { background: #b91c1c; color: #fff; } .st-due.now { background: #ffedd5; color: #9a3412; } .st-due.soon { background: #fef9c3; color: #713f12; } .st-due.ok { background: #dcfce7; color: #14532d; }
+.st-due.big { font-size: 26px; padding: 10px 20px; }
+.st-card-foot { display: grid; gap: 8px; }
+.st-next { display: flex; align-items: center; gap: 8px; font-size: 18px; color: var(--c); font-weight: 700; }
+.st-pips { display: flex; gap: 6px; } .st-pips i { flex: 1; height: 10px; border-radius: 5px; background: #e7e5e4; } .st-pips i.on { background: #16a34a; }
+.st-stuck { display: flex; align-items: center; gap: 6px; color: #b91c1c; font-size: 18px; font-weight: 800; }
+
+.st-job { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+.st-job-head { display: flex; align-items: center; gap: 20px; padding: 12px 20px; background: #fff; }
+.st-job-head h1 { flex: 1; margin: 0; font-size: 38px; line-height: 1.1; overflow-wrap: anywhere; }
+.st-back { width: 88px; height: 76px; border: 0; border-radius: 16px; background: #78350f; color: #fff !important; }
+.st-line { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; padding: 12px 20px; }
+.st-stop { display: grid; justify-items: center; gap: 4px; border: 4px solid transparent; border-radius: 18px; background: none; padding: 8px; font-size: 20px !important; font-weight: 800 !important; color: #57534e !important; }
+.st-stop.open { background: #fff; border-color: var(--c); }
+.st-disc { position: relative; width: 78px; height: 78px; border-radius: 50%; display: grid; place-items: center; background: #e7e5e4; color: #78716c; }
+.st-stop.now .st-disc { background: var(--c); color: #fff; } .st-stop.done .st-disc { background: #dcfce7; color: #15803d; }
+.st-disc em { position: absolute; right: -6px; bottom: -4px; width: 30px; height: 30px; border-radius: 50%; background: #15803d; color: #fff; font-style: normal; display: grid; place-items: center; }
+.st-job-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; padding: 4px 20px 20px; }
+.st-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; align-content: start; overflow-y: auto; padding: 6px; }
+.st-tile-wrap { display: grid; gap: 10px; align-content: start; }
+.st-tile { position: relative; min-height: 270px; display: grid; justify-items: center; align-content: center; gap: 14px; border-radius: 24px; padding: 18px; font-size: 26px !important; font-weight: 800 !important; background: #fff; border: 6px solid var(--c); color: var(--c) !important; }
+.st-tile.done { background: #15803d; border-color: #15803d; color: #fff !important; }
+.st-tile.locked { background: #e7e5e4; border: 4px dashed #a8a29e; color: #57534e !important; }
+.st-tile.busy { opacity: .55; }
+.st-tile.nudge { animation: st-nudge .45s 3; }
+@keyframes st-nudge { 50% { transform: scale(1.06); box-shadow: 0 0 0 12px rgba(234, 88, 12, .35); } }
+.st-check, .st-lock { position: absolute; top: 14px; right: 14px; width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 34px; }
+.st-check { background: #fff; color: #15803d; }
+.st-none { min-height: 64px; border-radius: 16px; border: 3px solid #a8a29e; background: #fff; font-size: 20px !important; font-weight: 700 !important; }
+.st-facts { overflow-y: auto; background: #fff; border-radius: 18px; padding: 16px; display: grid; gap: 16px; align-content: start; }
+.st-fact { display: flex; gap: 14px; align-items: center; } .st-fact small { display: block; font-size: 16px; color: #57534e; } .st-fact strong { font-size: 22px; line-height: 1.2; overflow-wrap: anywhere; }
+.st-hardware { border-top: 3px solid #e7e5e4; padding-top: 12px; } .st-hardware h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; font-size: 22px; }
+.st-hardware p { display: flex; gap: 12px; margin: 0; padding: 8px 0; font-size: 20px; border-bottom: 1px solid #f5f5f4; } .st-hardware p b { min-width: 40px; text-align: right; }
+.st-in { color: #15803d; font-weight: 800; }
+.st-bar { position: absolute; left: 20px; bottom: 20px; right: 456px; display: flex; align-items: center; justify-content: space-between; border-radius: 20px; padding: 16px 24px; font-size: 26px; font-weight: 800; color: #fff; box-shadow: 0 10px 30px rgba(0,0,0,.3); }
+.st-bar.good { background: #14532d; } .st-bar.bad { background: #b91c1c; }
+.st-bar button { display: flex; align-items: center; gap: 12px; min-height: 72px; padding: 0 30px; border: 0; border-radius: 16px; background: #fff; color: #14532d; }
+.st-ask { position: fixed; inset: 0; background: rgba(28,25,23,.7); display: grid; place-items: center; }
+.st-ask > div { background: #fff; border-radius: 28px; padding: 32px; width: min(620px, 92vw); display: grid; justify-items: center; gap: 18px; text-align: center; }
+.st-ask h2 { margin: 0; font-size: 32px; }
+.st-ask button { width: 100%; min-height: 88px; border-radius: 18px; border: 4px solid #15803d; background: #fff; color: #15803d; font-size: 28px; font-weight: 800; display: flex; align-items: center; justify-content: center; gap: 14px; }
+.st-ask .yes { background: #b45309; border-color: #b45309; color: #fff; }
+
+/* Portrait screens and tablets: the stations stack, and the page scrolls. */
+@media (max-width: 1100px) {
+  .st { height: auto; min-height: 100dvh; overflow: visible; }
+  .st-board { grid-template-columns: repeat(2, minmax(0, 1fr)); } .st-cards { overflow: visible; }
+  .st-job-body { grid-template-columns: 1fr; } .st-bar { position: fixed; right: 20px; }
+}
+@media (max-width: 640px) { .st-board { grid-template-columns: 1fr; } .st-line { grid-template-columns: repeat(3, 1fr); } .st-job-head { flex-wrap: wrap; } .st-job-head h1 { font-size: 28px; flex-basis: 60%; } }
+@media (prefers-reduced-motion: reduce) { .st-tile.nudge { animation: none; } }

@@ -30,13 +30,13 @@ export default async function handler(req, res) {
     if (!name || !email || !password) {
       return res.status(400).json({ error: 'Name, email, and password are required' });
     }
-    if (!['staff', 'bookkeeper'].includes(role)) {
+    if (!['staff', 'bookkeeper', 'shop'].includes(role)) {
       return res.status(400).json({ error: 'Invalid role' });
     }
     const password_hash = await bcrypt.hash(password, 12);
     const { data, error } = await supabase
       .from('admin_users')
-      .insert({ name, email: email.toLowerCase().trim(), password_hash, is_super_admin, role })
+      .insert({ name, email: email.toLowerCase().trim(), password_hash, is_super_admin, role: is_super_admin ? 'staff' : role })
       .select('id, name, email, is_super_admin, role, created_at')
       .single();
     if (error) return res.status(500).json({ error: error.message });
@@ -48,7 +48,7 @@ export default async function handler(req, res) {
     const { id, password, role } = req.body ?? {};
     if (!id) return res.status(400).json({ error: 'id required' });
     if (!password && !role) return res.status(400).json({ error: 'Nothing to update — provide password and/or role' });
-    if (role && !['staff', 'bookkeeper'].includes(role)) {
+    if (role && !['staff', 'bookkeeper', 'shop'].includes(role)) {
       return res.status(400).json({ error: 'Invalid role' });
     }
     const update = {};

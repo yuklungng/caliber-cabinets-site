@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { SHOP_ONLY_STEPS, STATIONS, activeJobs, byInstallDate, jobStations, nextVisit, stationCounts } from './shopStages.js';
+import { STATIONS, activeJobs, applyTick, byInstallDate, jobStations, nextVisit, stationCounts } from './shopStages.js';
 import { todayIso, weekDays } from './weekSchedule.js';
+import { StationIcon } from './shopIcons.jsx';
 import { openCapturePhoto, openPhoto } from './captureLib.js';
 
 // Shop view of the Production module: the simple, large-print screen for the people in the shop.
@@ -43,67 +44,6 @@ const css = `
 .shop-now { animation: shopPulse 2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .shop-now { animation: none; } }
 `;
-
-// Hand-drawn station icons (48 × 48, stroke only, so they recolor with `color`).
-function StationIcon({ station, size = 34, color = BROWN }) {
-  const p = { fill: 'none', stroke: color, strokeWidth: 2.6, strokeLinecap: 'round', strokeLinejoin: 'round' };
-  let body;
-  switch (station) {
-    case 'paperwork':
-      body = (<>
-        <rect x="11" y="9" width="26" height="33" rx="3" {...p} />
-        <rect x="18" y="5" width="12" height="7" rx="2" {...p} />
-        <path d="M17 21h14M17 28h14M17 35h8" {...p} />
-      </>);
-      break;
-    case 'cut': {
-      // Saw blade: a toothed ring around an arbor hole.
-      const teeth = Array.from({ length: 12 }, (_, i) => {
-        const a = (i / 12) * Math.PI * 2;
-        const b = a + Math.PI / 12;
-        return `${24 + 18 * Math.cos(a)},${24 + 18 * Math.sin(a)} ${24 + 13 * Math.cos(b)},${24 + 13 * Math.sin(b)}`;
-      }).join(' ');
-      body = (<>
-        <polygon points={teeth} {...p} />
-        <circle cx="24" cy="24" r="4" {...p} />
-      </>);
-      break;
-    }
-    case 'build':
-      body = (<>
-        <rect x="8" y="10" width="32" height="30" rx="2" {...p} />
-        <path d="M24 10v30M8 40l-2 4M40 40l2 4" {...p} />
-        <path d="M20 22v6M28 22v6" {...p} />
-      </>);
-      break;
-    case 'finish':
-      // Paint brush.
-      body = (<>
-        <path d="M30 6l8 8-12 12-8-8z" {...p} />
-        <path d="M18 18l-4 4c-3 3-3 6-1 8l3 3c2 2 5 2 8-1l4-4" {...p} />
-        <path d="M14 30c-4 2-6 6-6 12 6 0 10-2 12-6" {...p} />
-      </>);
-      break;
-    case 'assemble':
-      // Hinge: two leaves and a knuckle, with screw holes.
-      body = (<>
-        <rect x="6" y="12" width="16" height="24" rx="2" {...p} />
-        <rect x="26" y="12" width="16" height="24" rx="2" {...p} />
-        <rect x="21" y="10" width="6" height="28" rx="3" {...p} />
-        <circle cx="14" cy="18" r="1.8" {...p} /><circle cx="14" cy="30" r="1.8" {...p} />
-        <circle cx="34" cy="18" r="1.8" {...p} /><circle cx="34" cy="30" r="1.8" {...p} />
-      </>);
-      break;
-    default:
-      // Truck.
-      body = (<>
-        <rect x="4" y="13" width="25" height="20" rx="2" {...p} />
-        <path d="M29 19h8l7 7v7H29z" {...p} />
-        <circle cx="13" cy="36" r="4" {...p} fill="#fff" /><circle cx="36" cy="36" r="4" {...p} fill="#fff" />
-      </>);
-  }
-  return <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true">{body}</svg>;
-}
 
 // The shop floor as a line of stations, each with how many jobs are there now. Tapping one lists those jobs.
 function ProductionLine({ counts, selected, onSelect }) {
@@ -385,17 +325,7 @@ export default function ShopView({ jobs, onJobChange }) {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || `Status ${r.status}`);
-    onJobChange(job.id, (old) => {
-      const steps = { ...old.steps, [step]: j.tick.done };
-      // cleared: the box is back to what the sheet says, so nothing ticked here remains for this step.
-      const stepTicks = { ...(old.stepTicks ?? {}) };
-      if (j.tick.cleared) delete stepTicks[step]; else stepTicks[step] = { by: j.tick.by, at: j.tick.at, done: j.tick.done };
-      return {
-        ...old, steps, stepTicks,
-        // Counts the sheet's own boxes only, as the job list does.
-        stepsDone: Object.entries(steps).filter(([k, v]) => v === true && !SHOP_ONLY_STEPS.includes(k)).length,
-      };
-    });
+    onJobChange(job.id, (old) => applyTick(old, step, j.tick));
   }
 
   const open = (id) => { setOpenId(id); window.scrollTo({ top: 0, behavior: 'smooth' }); };

@@ -111,6 +111,17 @@ export function mergeStepTicks(sheetSteps, ticks = []) {
   return { steps, tickedBy };
 }
 
+/** A job as the touchscreen gets it: only what the shop floor needs. */
+export const shapeForShop = (j) => ({
+  id: j.id, rowId: j.rowId, jobRef: j.jobRef, isTemp: j.isTemp, name: j.name, steps: j.steps, stepTicks: j.stepTicks,
+  paintColor: j.paintColor, pvcTapeColor: j.pvcTapeColor, paintArrives: j.paintArrives, doorsArrive: j.doorsArrive,
+  installs: j.installs,
+  hardware: j.hardware.map((o) => ({
+    id: o.id, orderedOn: o.orderedOn, orderedText: o.orderedText, receivedOn: o.receivedOn, receivedText: o.receivedText,
+    status: o.status, notes: o.notes, parts: o.parts.map((p) => ({ id: p.id, qty: p.qty, name: p.name })),
+  })),
+});
+
 export function buildJobList({ jobs, installs, hardware, rowNumbers = new Map(), parts = [], ticks = [] }) {
   const partsOf = partsLookup(parts);
   const ticksByRef = new Map();

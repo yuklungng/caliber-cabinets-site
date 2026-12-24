@@ -14,6 +14,9 @@ const AdminPage = lazy(() => import('./pages/AdminPage.jsx').then((m) => ({ defa
 // The phone version of the portal: a small page of its own, so phones never load the desktop admin panel.
 const MobilePage = lazy(() => import('./pages/MobilePage.jsx').then((m) => ({ default: m.MobilePage })));
 
+// The touchscreen in the shop: the board and the steps only, nothing from the office.
+const ShopPage = lazy(() => import('./pages/ShopPage.jsx').then((m) => ({ default: m.ShopPage })));
+
 function HomeRoute() {
   return (
     <>
@@ -37,6 +40,7 @@ export default function App() {
       <Route path="/our-work" element={<GalleryPage />} />
       <Route path="/admin" element={<Suspense fallback={null}><AdminPage /></Suspense>} />
       <Route path="/mobile/*" element={<Suspense fallback={null}><MobilePage /></Suspense>} />
+      <Route path="/shop" element={<Suspense fallback={null}><ShopPage /></Suspense>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

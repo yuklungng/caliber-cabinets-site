@@ -146,9 +146,10 @@ export default async function handler(req, res) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    // Create session (7-day expiry)
+    // Create session (7-day expiry; 90 days for the shop touchscreen, which can only list and tick jobs)
     const token = randomUUID();
-    const expires_at = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const days = authUser?.role === 'shop' ? 90 : 7;
+    const expires_at = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
     await supabase.from('admin_sessions').insert({
       token,
       user_id: authUser?.id ?? null,

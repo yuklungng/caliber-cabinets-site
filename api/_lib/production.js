@@ -3,7 +3,8 @@ import { isReadOnlyPreview } from './readonly.js';
 import { isSheetsConfigured, listSharedSpreadsheets, listTabs, readAllRows, readColumnLinks, readTopRows, serviceAccountEmail } from './googleSheets.js';
 import { SHEETS, addLinkColumn, buildRecords, buildCommentRecords, lastSourceModified, purgeOldVersions, sheetUnchanged, summarize, writeRecords } from './productionSync.js';
 import { MANUAL_LINE_BASE, NORMALIZERS, cleanPartInput, hardwarePartRows, matchOrdersToJobs, readRawRows, summarizeNormalized, writeHardwareParts, writeNormalized } from './productionNormalize.js';
-import { SHOP_ONLY_STEPS, applyAliases, buildJobList, orphanOrders, readAll } from './productionJobs.js';
+import { SHOP_ONLY_STEPS, applyAliases, buildJobList, mergeStepTicks, orphanOrders, readAll, shapeForShop } from './productionJobs.js';
+import { activeJobs, stepBlocked } from '../../src/components/production/shopStages.js';
 import { DEAL_SYSTEM, candidateOptions, cleanDecision, cleanInvoiceEdit, dealIdsToName, invoiceAliases, resolveInvoices, resolveLinks, scheduleGroups } from './productionLinks.js';
 import { batchGetDealNames, getAllPipelineDeals } from './hubspot.js';
 import { handleVendors, isVendorAction } from './productionVendorsApi.js';
@@ -62,6 +63,8 @@ const TABLES = [
   'order_captures',
 ];
 
+export const SHOP_ACTIONS = ['shop-jobs', 'step-set'];
+
 export const isProductionModuleEnabled = () => process.env.PRODUCTION_MODULE_ENABLED === '1';
 export const isProductionSyncEnabled = () => process.env.PRODUCTION_SYNC_ENABLED === '1';
 
@@ -102,7 +105,9 @@ async function attachCatalog(supabase, parts) {
 
 export async function handleProduction(req, res, auth) {
   if (!isProductionModuleEnabled()) return res.status(404).json({ error: 'Not found' });
-  if (!auth?.isSuperAdmin) return res.status(403).json({ error: 'Super admin required' });
+  // The shop sign-in (role 'shop', api/_lib/auth.js) may only list the shop's jobs and tick their steps.
+  const shopCall = SHOP_ACTIONS.includes(req.query?.action);
+  if (!auth?.isSuperAdmin && !(shopCall && auth?.user?.role === 'shop')) return res.status(403).json({ error: 'Super admin required' });
 
   // Vendors, catalogs, parts and prices (db/production/009): productionVendorsApi.js.
   if (isVendorAction(req.query?.action)) return handleVendors(req, res, auth, { tbl, tableMode });
@@ -253,6 +258,38 @@ export async function handleProduction(req, res, auth) {
   }
 
   // Read-only job list for the Production screen, built from the tidy tables. Never writes.
+  // The touchscreen's list (/shop): the jobs on the floor only, with nothing about money, deals or invoices, and no
+  // HubSpot call, so it can be asked for every couple of minutes.
+  if (req.method === 'GET' && req.query?.action === 'shop-jobs') {
+    try {
+      const { createClient } = await import('@supabase/supabase-js');
+      const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+      const live = (q) => q.is('removed_at', null);
+      const today = /^\d{4}-\d{2}-\d{2}$/.test(req.query.today ?? '') ? req.query.today : new Date().toISOString().slice(0, 10);
+      // Unlike the office list, a table that cannot be read fails the call: the screen keeps its last good list
+      // instead of showing ticked steps as open.
+      const [jobs, installs0, hardwareSheet, raw, parts, ticks, invoiceRows, captures] = await Promise.all([
+        readAll(supabase, tbl('production_jobs'), '*', live),
+        readAll(supabase, tbl('install_events'), '*', live),
+        readAll(supabase, tbl('hardware_orders'), 'source_row_id, job_ref, job_name, order_text, ordered_on, ordered_text, received_on, received_text, status, notes', live),
+        readAll(supabase, tbl('sheet_rows_raw'), 'row_id, row_number', (q) => q.eq('sheet_key', 'production_status')),
+        readAll(supabase, tbl('hardware_parts'), 'id, order_source_row_id, line_no, qty, part_name, source, edited, removed_at'),
+        readAll(supabase, tbl('job_step_ticks'), 'job_row_id, step, done, ticked_by, ticked_at'),
+        readAll(supabase, tbl('job_invoices'), 'job_ref, invoice_number, is_primary, source, added_by, added_at', live),
+        readAll(supabase, tbl('order_captures'), 'id, job_ref, created_by, created_at, saved_by, saved_at', (q) => live(q).eq('status', 'saved')),
+      ]);
+      const aliases = invoiceAliases(invoiceRows, new Set(jobs.map((j) => j.job_ref)));
+      const list = buildJobList({
+        jobs, installs: applyAliases(installs0, aliases), hardware: applyAliases([...hardwareSheet, ...captures.map(captureAsOrder)], aliases),
+        rowNumbers: new Map(raw.map((r) => [r.row_id, r.row_number])), parts, ticks,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).json({ jobs: activeJobs(list, today).map(shapeForShop) });
+    } catch (e) {
+      return res.status(502).json({ error: String(e.message ?? e) });
+    }
+  }
+
   if (req.method === 'GET' && req.query?.action === 'jobs') {
     try {
       const { createClient } = await import('@supabase/supabase-js');
@@ -512,6 +549,11 @@ export async function handleProduction(req, res, auth) {
       const onJob = Object.prototype.hasOwnProperty.call(job.steps ?? {}, step) || SHOP_ONLY_STEPS.includes(step);
       if (!onJob) return res.status(400).json({ error: 'That step is not on this job' });
       const ticks = tbl('job_step_ticks');
+      // The same order rule as the screen, checked against what is saved now: another screen may have moved the job on.
+      const { data: saved, error: savedErr } = await supabase.from(ticks).select('step, done').eq('job_row_id', job.source_row_id);
+      if (savedErr) throw new Error(savedErr.message);
+      const blocked = stepBlocked(mergeStepTicks(job.steps, saved).steps, step, body.done);
+      if (blocked) return res.status(409).json({ error: blocked });
       const sheetDone = job.steps?.[step] === true;
       // Every tap is kept as a dated event (dev_job_step_events), including one that undoes a tick, so the time a
       // job spends at each step can be worked out later. Written first: a tap that can't be recorded isn't saved.

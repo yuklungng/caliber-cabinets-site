@@ -2191,6 +2191,7 @@ function UsersPanel({ currentUser }) {
                       >
                         <option value="staff">Staff (full access)</option>
                         <option value="bookkeeper">Bookkeeper (Financial only)</option>
+                        <option value="shop">Shop (touchscreen only)</option>
                       </select>
                     )}
                     <button
@@ -2259,6 +2260,7 @@ function UsersPanel({ currentUser }) {
                   >
                     <option value="staff">Staff (full access)</option>
                     <option value="bookkeeper">Bookkeeper (Financial only)</option>
+                        <option value="shop">Shop (touchscreen only)</option>
                   </select>
                 </div>
               )}

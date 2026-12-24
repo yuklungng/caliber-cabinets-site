@@ -119,6 +119,32 @@ export function jobStations(job) {
   return { stations, current: firstOpen === -1 ? null : out[firstOpen].key, other };
 }
 
+/**
+ * Why a step may not be set to `done` now, or null when it may. `steps` is the job's merged step boxes. The server asks
+ * this too, so two screens open at once cannot tick out of order. Steps that belong to no station are always allowed.
+ */
+export function stepBlocked(steps, name, done) {
+  if ((steps?.[name] === true) === done) return null;
+  const all = jobStations({ steps }).stations.flatMap((s) => s.steps);
+  const st = all.find((x) => x.name === name || x.na?.name === name);
+  if (!st) return null;
+  if (done) return st.locked ? `Waiting for: ${st.waitingFor}` : null;
+  return st.canUndo ? null : 'A later step is ticked. Undo that one first.';
+}
+
+/** The job after a tick was saved: `tick` is the server's answer to step-set. */
+export function applyTick(job, step, tick) {
+  const steps = { ...job.steps, [step]: tick.done };
+  // cleared: the box is back to what the sheet says, so nothing ticked here remains for this step.
+  const stepTicks = { ...(job.stepTicks ?? {}) };
+  if (tick.cleared) delete stepTicks[step]; else stepTicks[step] = { by: tick.by, at: tick.at, done: tick.done };
+  return {
+    ...job, steps, stepTicks,
+    // Counts the sheet's own boxes only, as the job list does.
+    stepsDone: Object.entries(steps).filter(([k, v]) => v === true && !SHOP_ONLY_STEPS.includes(k)).length,
+  };
+}
+
 /** Every real date on a job (schedule, paint, doors, hardware). */
 function jobDates(job) {
   return [
@@ -167,6 +193,37 @@ export function nextVisit(job, today = null) {
     first ??= v;
   }
   return first;
+}
+
+export const READY_DAYS = 3; // Mike wants a job finished this many days before it leaves (2026-12-22)
+export const STUCK_DAYS = 7;
+
+/**
+ * How soon a job leaves the shop: { kind, on, days, level }, or null with no usable date. The delivery date counts until
+ * "Delivered" is ticked, then the install date.
+ *   level  'late' (the date has passed), 'now' (inside the READY_DAYS before it leaves), 'soon' (the week before that), 'ok'
+ */
+export function dueInfo(job, today) {
+  const delivered = job?.steps?.Delivered === true;
+  const dates = (job?.installs ?? []).filter((e) => !e.completed).map((e) => (
+    !delivered && e.deliveryOn ? { kind: 'Delivery', on: e.deliveryOn } : e.installOn ? { kind: 'Install', on: e.installOn } : null
+  )).filter((d) => d && daysBetween(d.on, today) <= OVERDUE_DAYS).sort((a, b) => a.on.localeCompare(b.on));
+  if (!dates.length) return null;
+  const days = daysBetween(today, dates[0].on);
+  return { ...dates[0], days, level: days < 0 ? 'late' : days <= READY_DAYS ? 'now' : days <= READY_DAYS + 7 ? 'soon' : 'ok' };
+}
+
+/**
+ * Days since the last tick made here, when that is more than STUCK_DAYS and the job is on the floor (Cut to Assemble);
+ * otherwise null. A job moved only on the sheet has no known time, so it is never called stuck.
+ */
+export function stuckDays(job, now = new Date()) {
+  const { current } = jobStations(job);
+  if (!current || current === 'paperwork' || current === 'out') return null;
+  const last = Object.values(job.stepTicks ?? {}).map((t) => t.at).filter(Boolean).sort().pop();
+  if (!last) return null;
+  const days = Math.floor((now - new Date(last)) / 86400000);
+  return days > STUCK_DAYS ? days : null;
 }
 
 /**

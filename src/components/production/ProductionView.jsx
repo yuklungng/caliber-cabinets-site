@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { addDays, jobTouchesYear, mondayOf, todayIso, weekDays } from './weekSchedule.js';
 import ShopView from './ShopView.jsx';
+import { NO_FACE_FRAMES } from './shopStages.js';
 import VendorsView from './VendorsView.jsx';
 import CaptureView from './CaptureView.jsx';
 import { captureCall, openCapturePhoto, openPhoto } from './captureLib.js';
@@ -601,7 +602,7 @@ function JobCard({ job, open, onToggle, onParts, onLinked }) {
         <div style={{ borderTop: '1px solid #f3f4f6', padding: '10px 14px 12px', display: 'grid', gap: '4px' }}>
           <DealPanel job={job} onLinked={onLinked} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', margin: '0 0 6px' }}>
-            {Object.entries(job.steps).map(([k, v]) => (
+            {Object.entries(job.steps).filter(([k, v]) => v || k !== NO_FACE_FRAMES).map(([k, v]) => (
               <span key={k} style={{ fontSize: '12px', padding: '3px 8px', borderRadius: '999px', background: v ? '#dcfce7' : '#f3f4f6', color: v ? '#166534' : '#6b7280' }}>
                 {v ? '✓ ' : ''}{k}
               </span>

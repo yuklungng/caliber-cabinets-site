@@ -3,7 +3,7 @@ import { isReadOnlyPreview } from './readonly.js';
 import { isSheetsConfigured, listSharedSpreadsheets, listTabs, readAllRows, readColumnLinks, readTopRows, serviceAccountEmail } from './googleSheets.js';
 import { SHEETS, addLinkColumn, buildRecords, buildCommentRecords, lastSourceModified, purgeOldVersions, sheetUnchanged, summarize, writeRecords } from './productionSync.js';
 import { MANUAL_LINE_BASE, NORMALIZERS, cleanPartInput, hardwarePartRows, matchOrdersToJobs, readRawRows, summarizeNormalized, writeHardwareParts, writeNormalized } from './productionNormalize.js';
-import { INSTALL_STEPS, applyAliases, buildJobList, orphanOrders, readAll } from './productionJobs.js';
+import { SHOP_ONLY_STEPS, applyAliases, buildJobList, orphanOrders, readAll } from './productionJobs.js';
 import { DEAL_SYSTEM, candidateOptions, cleanDecision, cleanInvoiceEdit, dealIdsToName, invoiceAliases, resolveInvoices, resolveLinks, scheduleGroups } from './productionLinks.js';
 import { batchGetDealNames, getAllPipelineDeals } from './hubspot.js';
 import { handleVendors, isVendorAction } from './productionVendorsApi.js';
@@ -509,7 +509,7 @@ export async function handleProduction(req, res, auth) {
         .select('source_row_id, job_ref, steps').eq('source_row_id', rowId).is('removed_at', null).maybeSingle();
       if (jobErr) throw new Error(jobErr.message);
       if (!job) return res.status(404).json({ error: 'Job not found' });
-      const onJob = Object.prototype.hasOwnProperty.call(job.steps ?? {}, step) || INSTALL_STEPS.includes(step);
+      const onJob = Object.prototype.hasOwnProperty.call(job.steps ?? {}, step) || SHOP_ONLY_STEPS.includes(step);
       if (!onJob) return res.status(400).json({ error: 'That step is not on this job' });
       const ticks = tbl('job_step_ticks');
       const sheetDone = job.steps?.[step] === true;

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { STATIONS, activeJobs, jobStations, nextVisit, stationCounts } from './shopStages.js';
+import { SHOP_ONLY_STEPS, STATIONS, activeJobs, byInstallDate, jobStations, nextVisit, stationCounts } from './shopStages.js';
 import { todayIso, weekDays } from './weekSchedule.js';
 import { openCapturePhoto, openPhoto } from './captureLib.js';
 
@@ -154,7 +154,7 @@ const cardBtn = { display: 'block', width: '100%', textAlign: 'left', background
 function JobRow({ job, onOpen }) {
   const { current } = jobStations(job);
   const station = STATIONS.find((s) => s.key === current);
-  const visit = nextVisit(job);
+  const visit = nextVisit(job, todayIso());
   return (
     <button type="button" onClick={() => onOpen(job.id)} style={cardBtn}>
       <div style={{ fontSize: '19px', fontWeight: '700', color: '#111827', marginBottom: '8px', wordBreak: 'break-word' }}>{job.name || job.jobRef}</div>
@@ -166,6 +166,13 @@ function JobRow({ job, onOpen }) {
       </div>
     </button>
   );
+}
+
+// A contact cell with its phone numbers tappable, for calling from a phone at the job site.
+function ContactText({ text }) {
+  return String(text).split(/(\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{4})/).map((part, i) => (
+    i % 2 ? <a key={i} href={`tel:${part.replace(/\D/g, '')}`} style={{ color: AMBER }}>{part}</a> : part
+  ));
 }
 
 // One job as a vertical process flow: every station with its step boxes, then the facts the bench needs.
@@ -181,33 +188,50 @@ function JobDetail({ job, onBack, onStep }) {
     try { await onStep(job, step, done); } catch (e) { setErr(`Could not save "${step}". Try again. (${e.message})`); } finally { setBusy(null); }
   }
 
-  const stepButton = (st) => {
-    const saving = busy === st.name;
-    const tick = job.stepTicks?.[st.name];
+  // One tappable box. `done` steps can be undone only while nothing after them is ticked, and a step waits for the
+  // ones before it, so the line stays in order (agreed with Mike 2026-12-22). `off` says why a box cannot be tapped.
+  const pill = ({ name, label, done, off = null }) => {
+    const saving = busy === name;
+    const tick = job.stepTicks?.[name];
+    const st = { name, done };
+    const canTap = canTick && !off;
     return (
       <button
-        key={st.name}
+        key={name}
         type="button"
-        onClick={() => toggle(st.name, !st.done)}
-        disabled={!canTick || Boolean(busy)}
-        aria-pressed={st.done}
-        title={tick?.by ? `Ticked here by ${tick.by}` : st.done ? 'Ticked on the shop sheet' : 'Tap when this step is finished'}
+        onClick={() => toggle(name, !done)}
+        disabled={!canTap || Boolean(busy)}
+        aria-pressed={done}
+        title={off ?? (tick?.by ? `Ticked here by ${tick.by}` : done ? 'Ticked on the shop sheet' : 'Tap when this step is finished')}
         style={{
           display: 'inline-flex', alignItems: 'center', gap: '8px', minHeight: '44px', padding: '8px 14px', borderRadius: '999px',
-          fontSize: '16px', fontWeight: 600, cursor: canTick ? 'pointer' : 'default', fontFamily: 'inherit',
-          background: st.done ? '#dcfce7' : '#fff', color: st.done ? '#166534' : '#44403c',
-          border: `2px solid ${st.done ? '#86efac' : '#d6d3d1'}`, opacity: saving ? 0.6 : 1,
+          fontSize: '16px', fontWeight: 600, cursor: canTap ? 'pointer' : 'default', fontFamily: 'inherit',
+          background: st.done ? '#dcfce7' : off ? '#f5f5f4' : '#fff', color: st.done ? '#166534' : off ? '#78716c' : '#44403c',
+          border: `2px ${off && !st.done ? 'dashed' : 'solid'} ${st.done ? '#86efac' : '#d6d3d1'}`, opacity: saving ? 0.6 : 1,
         }}
       >
         <span aria-hidden="true" style={{ width: '22px', height: '22px', borderRadius: '6px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: st.done ? GREEN : '#fff', border: `2px solid ${st.done ? GREEN : '#a8a29e'}`, color: '#fff', fontSize: '15px', lineHeight: 1 }}>{st.done ? '✓' : ''}</span>
-        {saving ? 'Saving…' : st.name}
+        {saving ? 'Saving…' : label}
       </button>
     );
+  };
+  const stepButton = (st) => {
+    const undoOff = 'A later step is ticked. Undo that one first.';
+    const wait = st.locked ? `Waiting for: ${st.waitingFor}` : null;
+    const naOn = Boolean(st.na?.on);
+    const main = pill({
+      name: st.name, label: st.label, done: st.done && !naOn,
+      off: naOn ? 'Marked N/A. Tap N/A to undo it.' : st.passed ? 'Counted as done: a later step is ticked' : st.done ? (st.canUndo ? null : undoOff) : wait,
+    });
+    if (!st.na) return main;
+    const na = !naOn && st.done ? null : pill({ name: st.na.name, label: 'N/A', done: naOn, off: naOn ? (st.canUndo ? null : undoOff) : wait });
+    return <span key={st.name} style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '8px' }}>{main}{na}</span>;
   };
 
   // Who last ticked a step of this station here, if anyone: "Body Cut ticked by Morris Ng, Nov 17".
   const lastTick = (steps) => {
-    const t = steps.map((st) => ({ name: st.name, ...(job.stepTicks?.[st.name] ?? {}) })).filter((x) => x.at).sort((a, b) => b.at.localeCompare(a.at))[0];
+    const t = steps.flatMap((st) => [{ key: st.name, name: st.label }, ...(st.na ? [{ key: st.na.name, name: `${st.label}: N/A` }] : [])])
+      .map((x) => ({ name: x.name, ...(job.stepTicks?.[x.key] ?? {}) })).filter((x) => x.at).sort((a, b) => b.at.localeCompare(a.at))[0];
     if (!t) return null;
     const when = new Date(t.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     return `${t.name} ${t.done ? 'ticked' : 'unticked'} by ${t.by ?? 'someone'}, ${when}`;
@@ -222,6 +246,10 @@ function JobDetail({ job, onBack, onStep }) {
     (e.deliveryOn || e.deliveryText) && { kind: 'Delivery', when: fmtDate(e.deliveryOn, e.deliveryText), note: e.details, completed: e.completed },
     (e.installOn || e.installText) && { kind: 'Install', when: fmtDate(e.installOn, e.installText), note: e.details, completed: e.completed },
   ]).filter(Boolean);
+  // Where to go and who to call, from the install schedule. The sheet's one column holds the homeowner or the contractor.
+  const distinct = (k) => [...new Set((job.installs ?? []).map((e) => e[k]).filter(Boolean))];
+  const addresses = distinct('address');
+  const contacts = distinct('contact');
   const hardware = job.hardware ?? [];
 
   const box = { background: '#fff', border: '1px solid #e7e5e4', borderRadius: '12px', padding: '14px 16px', marginBottom: '12px' };
@@ -233,7 +261,7 @@ function JobDetail({ job, onBack, onStep }) {
       <h2 style={{ margin: '0 0 2px', fontSize: '26px', color: '#111827', wordBreak: 'break-word' }}>{job.name || job.jobRef}</h2>
       {(job.primaryInvoice || !job.isTemp) && <div style={{ fontSize: '15px', color: '#78716c', marginBottom: '14px' }}>Job {job.primaryInvoice ? `#${job.primaryInvoice}` : job.jobRef}</div>}
 
-      {(facts.length > 0 || visits.length > 0) && (
+      {(facts.length > 0 || visits.length > 0 || addresses.length > 0 || contacts.length > 0) && (
         <div style={box}>
           <h3 style={h3}>Key details</h3>
           <div style={{ display: 'grid', gap: '8px' }}>
@@ -241,6 +269,12 @@ function JobDetail({ job, onBack, onStep }) {
               <div key={`v${i}`} style={{ display: 'flex', gap: '12px', fontSize: '17px', opacity: v.completed ? 0.55 : 1 }}>
                 <span style={{ color: '#78716c', minWidth: '120px' }}>{v.kind}</span>
                 <strong style={{ color: '#111827' }}>{v.when}{v.completed ? ' ✓ done' : ''}{v.note ? <span style={{ fontWeight: 400, color: '#78716c' }}> · {v.note}</span> : null}</strong>
+              </div>
+            ))}
+            {[...addresses.map((v) => ['Address', v]), ...contacts.map((v) => ['Contact', <ContactText key={v} text={v} />])].map(([k, v], i) => (
+              <div key={`a${i}`} style={{ display: 'flex', gap: '12px', fontSize: '17px' }}>
+                <span style={{ color: '#78716c', minWidth: '120px' }}>{k}</span>
+                <strong style={{ color: '#111827', wordBreak: 'break-word' }}>{v}</strong>
               </div>
             ))}
             {facts.map(([k, v]) => (
@@ -255,7 +289,7 @@ function JobDetail({ job, onBack, onStep }) {
 
       <div style={box}>
         <h3 style={{ ...h3, marginBottom: '4px' }}>Where it is in the shop</h3>
-        {canTick && <p style={{ margin: '0 0 12px', fontSize: '15px', color: '#57534e' }}>Tap a step when it is finished. Tap it again to undo.</p>}
+        {canTick && <p style={{ margin: '0 0 12px', fontSize: '15px', color: '#57534e' }}>Tap a step when it is finished. Tap it again to undo. Steps with a dashed edge open when the ones before them are done.</p>}
         {err && <p role="alert" style={{ margin: '0 0 12px', fontSize: '15px', color: '#b91c1c', fontWeight: 600 }}>{err}</p>}
         <ol style={{ listStyle: 'none', margin: 0, padding: 0 }}>
           {stations.map((s, i) => {
@@ -292,7 +326,7 @@ function JobDetail({ job, onBack, onStep }) {
         </ol>
         {other.length > 0 && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '10px' }}>
-            {other.map(stepButton)}
+            {other.map((o) => pill({ name: o.name, label: o.name, done: o.done }))}
           </div>
         )}
       </div>
@@ -334,7 +368,7 @@ export default function ShopView({ jobs, onJobChange }) {
   const [station, setStation] = useState(null);
   const [openId, setOpenId] = useState(null);
 
-  const active = useMemo(() => [...activeJobs(jobs, today)].reverse(), [jobs, today]);
+  const active = useMemo(() => byInstallDate([...activeJobs(jobs, today)].reverse(), today), [jobs, today]);
   const counts = useMemo(() => stationCounts(active), [active]);
   // Two weeks, not one: Mike wanted a delivery 9 days out to show (2026-11-20).
   const week = useMemo(() => weekDays(jobs, today, 14).filter((d) => d.items.length), [jobs, today]);
@@ -358,7 +392,8 @@ export default function ShopView({ jobs, onJobChange }) {
       if (j.tick.cleared) delete stepTicks[step]; else stepTicks[step] = { by: j.tick.by, at: j.tick.at, done: j.tick.done };
       return {
         ...old, steps, stepTicks,
-        stepsDone: Object.values(steps).filter((v) => v === true).length,
+        // Counts the sheet's own boxes only, as the job list does.
+        stepsDone: Object.entries(steps).filter(([k, v]) => v === true && !SHOP_ONLY_STEPS.includes(k)).length,
       };
     });
   }
@@ -394,7 +429,7 @@ export default function ShopView({ jobs, onJobChange }) {
         <>
           <h2 style={{ ...h2, marginTop: '4px' }}>The shop right now</h2>
           <ProductionLine counts={counts} selected={station} onSelect={setStation} />
-          <p style={{ fontSize: '15px', color: '#57534e', margin: '8px 2px 0' }}>Tap a step to see the jobs at it. The number is how many jobs are there, going by the boxes ticked on the shop sheet.</p>
+          <p style={{ fontSize: '15px', color: '#57534e', margin: '8px 2px 0' }}>Tap a step to see the jobs at it. The number is how many jobs are there, going by the boxes ticked.</p>
 
           <h2 style={h2}>Going out in the next 2 weeks</h2>
           {week.length === 0 && <p style={{ fontSize: '17px', color: '#57534e' }}>Nothing scheduled in the next 14 days.</p>}
@@ -416,6 +451,7 @@ export default function ShopView({ jobs, onJobChange }) {
           </div>
 
           <h2 style={h2}>{station ? `At “${stationLabel}” (${listed.length})` : `Jobs in the shop (${listed.length})`}</h2>
+          <p style={{ fontSize: '15px', color: '#57534e', margin: '-4px 2px 10px' }}>Nearest install date first.</p>
           {station && <button type="button" onClick={() => setStation(null)} style={{ background: 'none', border: 0, color: BROWN, fontSize: '16px', fontWeight: '700', padding: '0 0 10px', cursor: 'pointer' }}>Show all jobs</button>}
           {listed.length === 0 && <p style={{ fontSize: '17px', color: '#57534e' }}>No jobs here right now.</p>}
           <div style={{ display: 'grid', gap: '10px' }}>

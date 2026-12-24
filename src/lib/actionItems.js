@@ -42,7 +42,7 @@ export function computeActionItems(deals, now = new Date()) {
     for (const stage of deal.stages ?? []) {
       if (stage.paid_date) continue;
       const amount = Math.max(0, (Number(stage.amount) || 0) - (Number(stage.qb_paid_amount) || 0));
-      if (stage.qb_paid_amount != null && amount < 1) continue;
+      if (amount < 1) continue; // nothing to collect, e.g. the empty stages of a change order billed all at once
 
       const isFinal = stage.stage === 'final_payment';
       const isDeposit = stage.stage === 'initial_deposit';

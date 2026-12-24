@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { STATIONS, activeJobs, applyTick, byInstallDate, jobStations, nextVisit, stationCounts } from './shopStages.js';
+import { STATIONS, activeJobs, applyTick, byInstallDate, hardwareReceived, jobStations, nextVisit, stationCounts } from './shopStages.js';
 import { todayIso, weekDays } from './weekSchedule.js';
 import { StationIcon } from './shopIcons.jsx';
 import { openCapturePhoto, openPhoto } from './captureLib.js';
@@ -275,7 +275,7 @@ function JobDetail({ job, onBack, onStep }) {
         <div style={box}>
           <h3 style={h3}>Hardware</h3>
           {hardware.map((o, i) => {
-            const received = o.receivedOn || o.receivedText || /^\s*received/i.test(o.status ?? '');
+            const received = hardwareReceived(o);
             return (
               <div key={o.id ?? i} style={{ borderTop: i ? '1px solid #f5f5f4' : 0, paddingTop: i ? '10px' : 0, marginTop: i ? '10px' : 0 }}>
                 <div style={{ fontSize: '14px', color: '#78716c', marginBottom: '6px' }}>

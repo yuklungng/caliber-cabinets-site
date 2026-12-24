@@ -1,7 +1,8 @@
 // Checks the Shop view station helpers. Run: node scripts/test-production-shop.mjs
 import assert from 'node:assert/strict';
-import { SHOP_ONLY_STEPS as API_STEPS, buildJobList, mergeStepTicks } from '../api/_lib/productionJobs.js';
-import { SHOP_ONLY_STEPS, STATIONS, activeJobs, byInstallDate, jobStations, nextVisit, stationCounts } from '../src/components/production/shopStages.js';
+import { SHOP_ONLY_STEPS as API_STEPS, buildJobList, mergeStepTicks, shapeForShop } from '../api/_lib/productionJobs.js';
+import { SHOP_ONLY_STEPS, STATIONS, activeJobs, applyTick, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, nextVisit, stationCounts, stepBlocked, stuckDays, trafficJam } from '../src/components/production/shopStages.js';
+import { shopMayCall } from '../api/_lib/auth.js';
 
 let failed = 0;
 const check = (name, fn) => {
@@ -112,7 +113,7 @@ check('a station stays locked until the one before it is done, and says what it 
 check('a job already past Cut on the sheet does not fall back for steps the sheet never had', () => {
   const job = live(on('Paperwork In Shop', 'Body Cut', 'Edge banded', 'Boxes Built', 'Doors and Drawers Sanded'));
   assert.equal(jobStations(job).current, 'finish');
-  for (const n of ['Materials Checked', 'CNC', 'Frames Built', 'Doors Test Fitted', 'Crown and Fillers']) {
+  for (const n of ['Materials Checked', 'CNC', 'Frames Built', 'Doors Test Fitted']) {
     assert.equal(step(job, n).passed, true, n);
     assert.equal(step(job, n).canUndo, false, n);
   }
@@ -143,7 +144,7 @@ check('Assemble steps go in any order, with the quality check and then the subto
   assert.equal(step(job, 'Quality Check').locked, true);
   job.steps['Doors Hinged'] = true; job.steps['Hardware Installed'] = true;
   assert.equal(step(job, 'Quality Check').locked, false);
-  assert.equal(step(job, 'Subtop Cut').waitingFor, 'Quality check');
+  assert.equal(step(job, 'Subtop Cut').waitingFor, 'Check');
 });
 
 check('a tick can be undone only while nothing after it is ticked', () => {
@@ -152,10 +153,10 @@ check('a tick can be undone only while nothing after it is ticked', () => {
   assert.equal(step(job, 'Edge banded').canUndo, true);
 });
 
-check('jobs sort by nearest install; no date, then long past, go last', () => {
+check('jobs sort by the date they leave; long past, then no date, go last', () => {
   const at = (id, ...dates) => ({ id, installs: dates.map((d) => ({ installOn: d })) });
   const jobs = [at('none'), at('far', '2027-02-01'), at('stale', '2026-10-01'), at('near', '2026-12-28'), at('late', '2026-12-20'), at('reopened', '2026-10-01', '2027-01-05')];
-  assert.deepEqual(byInstallDate(jobs, '2026-12-23').map((j) => j.id), ['late', 'near', 'reopened', 'far', 'none', 'stale']);
+  assert.deepEqual(byInstallDate(jobs, '2026-12-23').map((j) => j.id), ['late', 'near', 'reopened', 'far', 'stale', 'none']);
   assert.equal(nextVisit(jobs[5], '2026-12-23').on, '2027-01-05');
 });
 
@@ -163,6 +164,128 @@ check('the delivery address and contact reach the Shop view', () => {
   const [j] = buildJobList({ jobs: [{ id: 1, source_row_id: 'r', job_ref: '#1', job_name: 'x', steps: {} }], installs: [{ job_ref: '#1', address: '1 Main St', contact: 'A 555-555-0100' }], hardware: [] });
   assert.equal(j.installs[0].address, '1 Main St');
   assert.equal(j.installs[0].contact, 'A 555-555-0100');
+});
+
+check('the server refuses a step out of order, as the screen does', () => {
+  const at = live(on('Paperwork In Shop', 'Body Cut', 'Edge banded'), on('Materials Checked'));
+  assert.equal(stepBlocked(at, 'CNC', true), null);
+  assert.match(stepBlocked(at, 'Boxes Built', true), /Waiting for/);
+  assert.match(stepBlocked(at, 'Body Cut', false), /later step/);
+  assert.equal(stepBlocked(at, 'Edge banded', false), null);
+  assert.equal(stepBlocked(at, 'Edge banded', true), null, 'saying the same thing twice is harmless');
+  assert.match(stepBlocked(at, 'Face Frames N/A', true), /Waiting for/);
+});
+
+check('a saved tick updates the job, and a cleared one leaves no trace', () => {
+  const job = live(on('Paperwork In Shop'));
+  const a = applyTick(job, 'CNC', { done: true, by: 'x', at: '2026-12-24T00:00:00Z' });
+  assert.equal(a.steps.CNC, true);
+  assert.equal(a.stepTicks.CNC.by, 'x');
+  assert.equal(applyTick(a, 'CNC', { done: false, cleared: true }).stepTicks.CNC, undefined);
+});
+
+check('due: the delivery date until Delivered is ticked, then the install', () => {
+  const job = { ...live(on('Paperwork In Shop')), installs: [{ deliveryOn: '2026-12-26', installOn: '2026-12-30' }] };
+  assert.deepEqual(dueInfo(job, '2026-12-24'), { kind: 'Delivery', on: '2026-12-26', days: 2, level: 'now' });
+  assert.deepEqual(dueInfo({ ...job, steps: { ...job.steps, Delivered: true } }, '2026-12-24').on, '2026-12-30');
+  assert.equal(dueInfo(job, '2027-02-01').level, 'old');
+  assert.equal(dueInfo(job, '2026-12-28').level, 'late');
+  assert.equal(dueInfo({ installs: [] }, '2026-12-24'), null);
+});
+
+check('stuck: more than 7 days since the last tick, on the floor only', () => {
+  const now = new Date('2026-12-24T12:00:00Z');
+  const job = (at) => ({ ...live(on('Paperwork In Shop', 'Body Cut')), stepTicks: { 'Body Cut': { at, done: true } } });
+  assert.equal(stuckDays(job('2026-12-10T12:00:00Z'), now), 14);
+  assert.equal(stuckDays(job('2026-12-20T12:00:00Z'), now), null);
+  assert.equal(stuckDays({ ...job(), stepTicks: {} }, now), null);
+});
+
+check('the shop sign-in reaches the job list and the ticks, and nothing else', () => {
+  const call = (method, url) => shopMayCall({ method, url, query: Object.fromEntries(new URL(url, 'http://x').searchParams) });
+  const s = '/api/admin-settings';
+  assert.equal(call('GET', `${s}?resource=production&action=shop-jobs`), true);
+  assert.equal(call('POST', `${s}?resource=production&action=step-set`), true);
+  for (const [m, u] of [['GET', s], ['PUT', s], ['GET', `${s}?resource=production&action=jobs`], ['POST', `${s}?resource=production&action=part-save`],
+    ['GET', '/api/admin-leads'], ['GET', '/api/admin-cashflow?resource=production&action=shop-jobs'], ['GET', '/api/admin-users']]) assert.equal(call(m, u), false, `${m} ${u}`);
+  assert.equal(shopMayCall({ method: 'GET', url: `${s}?x`, query: { resource: 'production', action: ['shop-jobs', 'jobs'] } }), false);
+});
+
+check('the touchscreen list leaves out invoices, deals, photos and who edited what', () => {
+  const [j] = buildJobList({ jobs: [{ id: 1, source_row_id: 'r', job_ref: '#1', job_name: 'x', steps: {} }], installs: [], hardware: [{ source_row_id: 'h', job_ref: '#1', order_text: 'x\n2) hinge', photo_url: 'http://p' }] });
+  const out = JSON.stringify(shapeForShop({ ...j, invoices: [{ number: 1 }], payment: ['z'], link: { dealId: 9 } }));
+  assert.doesNotMatch(out, /invoice|payment|deal|photo/i);
+});
+
+check('crown and fillers run beside the line: open from Cut, no gate for sanding, needed before loading', () => {
+  const job = live(on('Paperwork In Shop'), on('Materials Checked'));
+  assert.equal(step(job, 'Crown and Fillers').locked, false);
+  const built = live(on('Paperwork In Shop', 'Body Cut', 'Edge banded', 'Boxes Built'), on('CNC', 'Doors Test Fitted'));
+  assert.equal(jobStations(built).current, 'finish');
+  assert.equal(step(built, 'Doors and Drawers Sanded').locked, false);
+  const packed = live({ ...steps(11), 'Edge Band Ordered': false }, on('Quality Check', 'Subtop Cut'));
+  assert.equal(jobStations(packed).current, 'out');
+  assert.equal(step(packed, 'Loaded').waitingName, 'Crown and Fillers');
+  assert.equal(step(packed, 'Loaded').waitingAt, 'build');
+  assert.deepEqual(jobNeeds(packed, '2026-12-24').map((n) => n.kind), ['crown']);
+  packed.steps['Crown and Fillers N/A'] = true;
+  assert.equal(step(packed, 'Loaded').locked, false);
+});
+
+check('Installed does not wait for Delivered, and counts it as done', () => {
+  const job = live({ ...steps(11), 'Edge Band Ordered': false }, on('Subtop Cut', 'Crown and Fillers', 'Loaded'));
+  assert.equal(step(job, 'Installed').locked, false);
+  job.steps.Installed = true;
+  assert.equal(step(job, 'Delivered').passed, true);
+  assert.equal(step(job, 'Punch list done').locked, false);
+});
+
+check('a finished job is a check mark, not an alarm, and an installed one is on its punch list', () => {
+  const job = { ...live({ ...steps(11), 'Edge Band Ordered': false }, on('Subtop Cut', 'Crown and Fillers')), installs: [{ deliveryOn: '2026-12-26' }] };
+  assert.equal(dueInfo(job, '2026-12-24').level, 'ready');
+  assert.equal(dueInfo(job, '2026-12-28').level, 'late');
+  job.steps.Loaded = true; job.steps.Installed = true;
+  assert.equal(dueInfo(job, '2027-01-20').level, 'punch');
+});
+
+check('missing doors, hardware and paint show only where they are needed next', () => {
+  const at = (sheet, extra = {}) => ({ ...live(sheet), ...extra });
+  const cut = on('Paperwork In Shop', 'Materials Checked');
+  assert.deepEqual(jobNeeds(at(cut), '2026-12-24'), [{ kind: 'doors', on: null }, { kind: 'hardware', on: null }]);
+  assert.deepEqual(jobNeeds(at(cut, { doorsArrive: { on: '2026-12-20' }, hardware: [{ receivedOn: '2026-12-20' }] }), '2026-12-24'), []);
+  assert.deepEqual(jobNeeds(at(cut, { doorsArrive: { on: '2026-12-28' }, hardware: [{ receivedText: 'back ordered' }] }), '2026-12-24'), [{ kind: 'doors', on: '2026-12-28' }, { kind: 'hardware', on: null }]);
+  assert.deepEqual(jobNeeds(at({}), '2026-12-24'), []);
+  assert.equal(hardwareReceived({ status: 'Received' }), true);
+});
+
+check('traffic jam: the fullest floor station with three or more', () => {
+  assert.equal(trafficJam({ paperwork: 9, cut: 3, build: 4, finish: 1, assemble: 0 }), 'build');
+  assert.equal(trafficJam({ cut: 2, build: 2 }), null);
+});
+
+check('a job ticked lately stays on the board without a date, and a finished one for a day', () => {
+  const now = new Date('2026-12-24T12:00:00Z');
+  const job = { ...live(on('Paperwork In Shop')), stepTicks: { 'Body Cut': { at: '2026-12-23T18:00:00Z' } } };
+  assert.equal(activeJobs([job], '2026-12-24').length, 1);
+  const all = Object.fromEntries(Object.keys(job.steps).map((k) => [k, true]));
+  assert.equal(justFinished({ ...job, steps: all }, now), true);
+  assert.equal(justFinished({ ...job, steps: all }, new Date('2026-12-26T12:00:00Z')), false);
+  assert.equal(justFinished(job, now), false);
+});
+
+check('a forgotten step filled in after later ones can be taken back; an older one cannot', () => {
+  const job = live(on('Body Cut', 'Edge banded', 'Boxes Built', 'Paperwork In Shop'), on('CNC'));
+  const at = (t) => ({ at: t, done: true });
+  assert.equal(step(job, 'Paperwork In Shop').canUndo, false);
+  assert.equal(step({ ...job, stepTicks: { 'Paperwork In Shop': at('2026-12-24T10:00:00Z') } }, 'Paperwork In Shop').canUndo, true);
+  const older = { ...job, stepTicks: { 'Paperwork In Shop': at('2026-12-20T10:00:00Z'), CNC: at('2026-12-22T10:00:00Z') } };
+  assert.equal(step(older, 'Paperwork In Shop').canUndo, false);
+  assert.equal(step(older, 'Paperwork In Shop').undoFirst.name, 'CNC');
+});
+
+check('a job moved on the sheet since the last tick here is not called stuck', () => {
+  const job = { ...live(on('Paperwork In Shop', 'Body Cut', 'Edge banded')), stepTicks: { 'Body Cut': { at: '2026-12-01T12:00:00Z', done: true } } };
+  assert.equal(stuckDays(job, new Date('2026-12-24T12:00:00Z')), null);
 });
 
 if (failed) { console.log(`${failed} failed`); process.exit(1); }

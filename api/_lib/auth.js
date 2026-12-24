@@ -50,13 +50,17 @@ export async function checkAuth(req) {
       process.env.SUPABASE_URL,
       process.env.SUPABASE_SERVICE_ROLE_KEY,
     );
-    const { data: session } = await supabase
+    const { data: session, error } = await supabase
       .from('admin_sessions')
       .select('*, admin_users(*)')
       .eq('token', token)
       .single();
 
+    // Only "no such session" means signed out. A database that did not answer says nothing about the sign-in, and a
+    // screen that is told 401 forgets it.
+    if (error && error.code !== 'PGRST116') return { ok: false, unavailable: true };
     if (!session) return { ok: false };
+    if (session.user_id && !session.admin_users) return { ok: false }; // the user was removed
 
     if (new Date(session.expires_at) < new Date()) {
       await supabase.from('admin_sessions').delete().eq('token', token);
@@ -73,6 +77,6 @@ export async function checkAuth(req) {
       user: session.admin_users,
     };
   } catch {
-    return { ok: false };
+    return { ok: false, unavailable: true };
   }
 }

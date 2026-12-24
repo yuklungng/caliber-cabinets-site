@@ -59,6 +59,10 @@ export default async function handler(req, res) {
       .update(update)
       .eq('id', id);
     if (error) return res.status(500).json({ error: error.message });
+    // A changed password or role ends that user's sign-ins, as a reset by email does: a lost tablet stops working, and
+    // a wall screen never carries its sign-in into another role.
+    const { error: sessErr } = await supabase.from('admin_sessions').delete().eq('user_id', id);
+    if (sessErr) return res.status(500).json({ error: `Saved, but the old sign-ins could not be ended: ${sessErr.message}` });
     return res.status(200).json({ success: true });
   }
 
@@ -66,6 +70,8 @@ export default async function handler(req, res) {
   if (req.method === 'DELETE') {
     const { id } = req.body ?? {};
     if (!id) return res.status(400).json({ error: 'Missing id' });
+    const { error: sessErr } = await supabase.from('admin_sessions').delete().eq('user_id', id);
+    if (sessErr) return res.status(500).json({ error: sessErr.message });
     const { error } = await supabase.from('admin_users').delete().eq('id', id);
     if (error) return res.status(500).json({ error: error.message });
     return res.status(200).json({ success: true });

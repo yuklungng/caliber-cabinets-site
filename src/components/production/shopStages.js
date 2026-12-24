@@ -8,8 +8,9 @@
 // api/_lib/productionJobs.js (the shop test compares them). The final 5% is collected after the punch list.
 
 export const NO_FACE_FRAMES = 'Face Frames N/A';
+export const NO_CROWN = 'Crown and Fillers N/A';
 export const SHOP_ONLY_STEPS = [
-  'Materials Checked', 'CNC', NO_FACE_FRAMES, 'Doors Test Fitted', 'Crown and Fillers', 'Quality Check', 'Subtop Cut',
+  'Materials Checked', 'CNC', NO_FACE_FRAMES, 'Doors Test Fitted', 'Crown and Fillers', NO_CROWN, 'Quality Check', 'Subtop Cut',
   'Loaded', 'Delivered', 'Installed', 'Punch list done',
 ];
 export const ORDERING_STEPS = ['Edge Band Ordered'];
@@ -17,42 +18,46 @@ export const ORDERING_STEPS = ['Edge Band Ordered'];
 // A step opens when every station before it is done and the steps listed above it in its own station are done.
 //   free: true   can be ticked in any order within its station
 //   last: true   waits for every step above it, the free ones included
+//   float: { from, before }   work that runs beside the line: it opens once the stations before `from` are done, holds up
+//                nothing until the step `before`, and does not keep the job at its station (crown and fillers, which get
+//                forgotten; so the reminder comes before loading, not before sanding)
+//   skips: […]   earlier steps this one does not wait for; ticking it counts them as done
 //   na: '…'      the tick that means "this job has none of these"; it counts as the step being done
 //   passed: true if it was never ticked but a step that comes after it was, it counts as done. For the steps the sheet
 //                does not have, so jobs already on the floor stay where they are; and for face frames, which most jobs
 //                do not have and the sheet has no way to say so.
 export const STATIONS = [
   { key: 'paperwork', label: 'Paperwork', short: 'Paperwork', detail: 'Job folder in the shop, sheet goods in stock', steps: [
-    { name: 'Paperwork In Shop' },
-    { name: 'Materials Checked', label: 'Materials checked', passed: true },
+    { name: 'Paperwork In Shop', label: 'Folder here' },
+    { name: 'Materials Checked', label: 'Wood here', passed: true },
   ] },
   { key: 'cut', label: 'Cut', short: 'Cut', detail: 'Cut, edge band, then CNC for the holes', steps: [
-    { name: 'Body Cut', label: 'Body cut' },
-    { name: 'Edge banded', label: 'Edge banded' },
+    { name: 'Body Cut', label: 'Cut' },
+    { name: 'Edge banded', label: 'Edge band' },
     { name: 'CNC', passed: true },
   ] },
   { key: 'build', label: 'Build', short: 'Build', detail: 'Face frames, boxes, then guides, hinges and doors test-fitted', steps: [
-    { name: 'Frames Built', label: 'Face frames built', na: NO_FACE_FRAMES, passed: true },
-    { name: 'Boxes Built', label: 'Boxes built' },
-    { name: 'Doors Test Fitted', label: 'Doors and drawers test-fitted', passed: true },
-    { name: 'Crown and Fillers', label: 'Crown and fillers made', free: true, passed: true },
+    { name: 'Frames Built', label: 'Face frames', na: NO_FACE_FRAMES, passed: true },
+    { name: 'Boxes Built', label: 'Boxes' },
+    { name: 'Doors Test Fitted', label: 'Doors fit', passed: true },
+    { name: 'Crown and Fillers', label: 'Crown and fillers', na: NO_CROWN, float: { from: 'cut', before: 'Loaded' }, passed: true },
   ] },
   { key: 'finish', label: 'Finish', short: 'Finish', detail: 'Sand, then paint or stain', steps: [
-    { name: 'Doors and Drawers Sanded', label: 'Doors and drawers sanded' },
-    { name: 'Sealer / Primer', label: 'Sealer / primer' },
+    { name: 'Doors and Drawers Sanded', label: 'Sand doors' },
+    { name: 'Sealer / Primer', label: 'Primer' },
     { name: 'Final Coat', label: 'Final coat' },
   ] },
   { key: 'assemble', label: 'Assemble', short: 'Assemble', detail: 'Clean hinges in, doors and fronts back on, check, subtop last', steps: [
-    { name: 'Doors Hinged', label: 'Doors rehung', free: true },
-    { name: 'Hardware Installed', label: 'Hardware installed', free: true },
-    { name: 'Quality Check', label: 'Quality check', last: true, passed: true },
-    { name: 'Subtop Cut', label: 'Subtop cut', last: true, passed: true },
+    { name: 'Doors Hinged', label: 'Doors on', free: true },
+    { name: 'Hardware Installed', label: 'Drawer fronts on', free: true },
+    { name: 'Quality Check', label: 'Check', last: true, passed: true },
+    { name: 'Subtop Cut', label: 'Subtop', last: true, passed: true },
   ] },
   { key: 'out', label: 'Install', short: 'Install', detail: 'Load, deliver, install, punch list', steps: [
     { name: 'Loaded', passed: true },
-    { name: 'Delivered' },
-    { name: 'Installed' },
-    { name: 'Punch list done' },
+    { name: 'Delivered', passed: true },
+    { name: 'Installed', skips: ['Delivered'] },
+    { name: 'Punch list done', label: 'Punch list' },
   ] },
 ];
 
@@ -64,8 +69,22 @@ const daysBetween = (a, b) => {
   return Math.round((ms(b) - ms(a)) / 86400000);
 };
 
+const stationIndex = (key) => STATIONS.findIndex((s) => s.key === key);
+const stepPlace = (name) => {
+  const si = STATIONS.findIndex((s) => s.steps.some((d) => d.name === name));
+  return { si, i: STATIONS[si].steps.findIndex((d) => d.name === name) };
+};
+
 /** True when step b (at station bs, position bi) has to wait for step a (at station as, position ai). */
-const waitsFor = (b, a) => a.si < b.si || (a.si === b.si && a.i < b.i && (b.def.last || (!a.def.free && !b.def.free)));
+const waitsFor = (b, a) => {
+  if (a === b || b.def.skips?.includes(a.def.name)) return false;
+  if (b.def.float) return a.si < stationIndex(b.def.float.from);
+  if (a.def.float) { const gate = stepPlace(a.def.float.before); return b.si > gate.si || (b.si === gate.si && b.i >= gate.i); }
+  return a.si < b.si || (a.si === b.si && a.i < b.i && (b.def.last || (!a.def.free && !b.def.free)));
+};
+
+/** True when b being ticked shows that a is behind it: a cannot be undone, and may count as done. */
+const comesAfter = (b, a) => waitsFor(b, a) || Boolean(b.def.skips?.includes(a.def.name));
 
 /**
  * Each station for one job: { key, label, short, detail, state: 'done' | 'now' | 'todo', steps }, plus `current` (the key
@@ -75,7 +94,9 @@ const waitsFor = (b, a) => a.si < b.si || (a.si === b.si && a.i < b.i && (b.def.
  *   passed      counted as done because a later step is ticked, not because anyone ticked it
  *   na          null, or { name, on } for a step that can be marked "not applicable"
  *   locked      not done, and a step before it is not done either; waitingFor is that step's label
- *   canUndo     ticked, and nothing after it is ticked yet
+ *               (waitingAt is its station and waitingName its name on the sheet)
+ *   canUndo     ticked, and nothing after it is ticked yet; undoFirst is the last such later step
+ *   float       runs beside the line (see above)
  */
 export function jobStations(job) {
   const byName = new Map(Object.entries(job?.steps ?? {}).map(([k, v]) => [norm(k), { name: k, done: v === true }]));
@@ -89,20 +110,30 @@ export function jobStations(job) {
     const na = naHit ? { name: naHit.name, on: naHit.done } : null;
     return { si, i, def, name: hit.name, na, ticked: hit.done || !!na?.on };
   })).filter(Boolean);
-  for (const a of all) a.passed = !a.ticked && !!a.def.passed && all.some((b) => b.ticked && waitsFor(b, a));
+  for (const a of all) a.passed = !a.ticked && !!a.def.passed && all.some((b) => b.ticked && comesAfter(b, a));
   for (const a of all) a.done = a.ticked || a.passed;
+  const tickedAt = (a) => job?.stepTicks?.[a.na?.on ? a.na.name : a.name]?.at ?? null;
+  // The later step that holds an undo back. One ticked before this step was (a forgotten step filled in afterwards) does
+  // not, so a wrong tap there can be taken back too.
+  const heldBy = (b) => all.filter((x) => x.ticked && comesAfter(x, b) && !(tickedAt(b) && (!tickedAt(x) || tickedAt(x) < tickedAt(b)))).pop() ?? null;
 
   const out = STATIONS.map((s, si) => {
     const list = all.filter((a) => a.si === si);
     const steps = list.map((b) => {
       const before = b.done ? null : all.find((a) => !a.done && waitsFor(b, a));
+      const undoFirst = b.done ? heldBy(b) : null;
       return {
         name: b.name, label: b.def.label ?? b.def.name, done: b.done, passed: b.passed, na: b.na,
         locked: !!before, waitingFor: before ? before.def.label ?? before.def.name : null,
-        canUndo: b.ticked && !all.some((x) => x.ticked && waitsFor(x, b)),
+        waitingAt: before ? STATIONS[before.si].key : null, waitingName: before?.name ?? null,
+        canUndo: b.ticked && !undoFirst,
+        undoFirst: undoFirst ? { name: undoFirst.name, label: undoFirst.def.label ?? undoFirst.def.name, at: STATIONS[undoFirst.si].key } : null,
+        float: Boolean(b.def.float),
       };
     });
-    let done = list.length > 0 && list.every((p) => p.done);
+    const line = list.filter((p) => !p.def.float);
+    // A station with no boxes at all (blank cells on the sheet) cannot hold a job up.
+    let done = (line.length > 0 || (si > 0 && s.key !== 'out')) && line.every((p) => p.done);
     if (s.key === 'out' && !done) {
       // Jobs from before the Install ticks existed count as installed when the sheet marks every install completed.
       const installs = job?.installs ?? [];
@@ -120,12 +151,12 @@ export function jobStations(job) {
 }
 
 /**
- * Why a step may not be set to `done` now, or null when it may. `steps` is the job's merged step boxes. The server asks
+ * Why a step may not be set to `done` now, or null when it may. `job` needs its merged `steps` and `stepTicks`. The server asks
  * this too, so two screens open at once cannot tick out of order. Steps that belong to no station are always allowed.
  */
-export function stepBlocked(steps, name, done) {
-  if ((steps?.[name] === true) === done) return null;
-  const all = jobStations({ steps }).stations.flatMap((s) => s.steps);
+export function stepBlocked(job, name, done) {
+  if ((job.steps?.[name] === true) === done) return null;
+  const all = jobStations(job).stations.flatMap((s) => s.steps);
   const st = all.find((x) => x.name === name || x.na?.name === name);
   if (!st) return null;
   if (done) return st.locked ? `Waiting for: ${st.waitingFor}` : null;
@@ -151,6 +182,7 @@ function jobDates(job) {
     ...(job.installs ?? []).flatMap((e) => [e.installOn, e.deliveryOn]),
     job.paintArrives?.on, job.doorsArrive?.on,
     ...(job.hardware ?? []).flatMap((o) => [o.orderedOn, o.receivedOn]),
+    ...Object.values(job.stepTicks ?? {}).map((t) => t?.at?.slice(0, 10)),
   ].filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d));
 }
 
@@ -164,6 +196,13 @@ export function activeJobs(jobs, today, recentDays = 120) {
     if (current === null) return false;
     return jobDates(j).some((d) => daysBetween(d, today) <= recentDays);
   });
+}
+
+/** A job finished here in the last day: it stays on the touchscreen, so a wrong last tap can still be undone. */
+export function justFinished(job, now = new Date()) {
+  if (jobStations(job).current !== null) return false;
+  const last = Object.values(job.stepTicks ?? {}).map((t) => t?.at).filter(Boolean).sort().pop();
+  return Boolean(last) && now - new Date(last) < 86400000;
 }
 
 /** How many of the given jobs are at each station: { paperwork: n, cut: n, … }. */
@@ -201,16 +240,54 @@ export const STUCK_DAYS = 7;
 /**
  * How soon a job leaves the shop: { kind, on, days, level }, or null with no usable date. The delivery date counts until
  * "Delivered" is ticked, then the install date.
- *   level  'late' (the date has passed), 'now' (inside the READY_DAYS before it leaves), 'soon' (the week before that), 'ok'
+ *   level  'punch' (installed, only the punch list left) or 'ready' (everything before loading is done and the date has not
+ *          passed): neither is a warning. 'old': the date passed over two weeks ago and the sheet never closed it, so the
+ *          date itself is in doubt. Otherwise 'late' (the date has passed), 'now' (inside the READY_DAYS before it leaves), 'soon' (the week before that), 'ok'
  */
 export function dueInfo(job, today) {
   const delivered = job?.steps?.Delivered === true;
   const dates = (job?.installs ?? []).filter((e) => !e.completed).map((e) => (
     !delivered && e.deliveryOn ? { kind: 'Delivery', on: e.deliveryOn } : e.installOn ? { kind: 'Install', on: e.installOn } : null
-  )).filter((d) => d && daysBetween(d.on, today) <= OVERDUE_DAYS).sort((a, b) => a.on.localeCompare(b.on));
+  )).filter(Boolean).sort((a, b) => a.on.localeCompare(b.on));
   if (!dates.length) return null;
-  const days = daysBetween(today, dates[0].on);
-  return { ...dates[0], days, level: days < 0 ? 'late' : days <= READY_DAYS ? 'now' : days <= READY_DAYS + 7 ? 'soon' : 'ok' };
+  const next = dates.find((d) => daysBetween(d.on, today) <= OVERDUE_DAYS);
+  const days = daysBetween(today, (next ?? dates[dates.length - 1]).on);
+  const { stations } = jobStations(job);
+  const level = (job?.steps?.Installed === true) ? 'punch'
+    : days >= 0 && stations.slice(0, -1).every((s) => s.state === 'done') && !stations.some((s) => s.steps.some((x) => x.float && !x.done)) ? 'ready' : null;
+  return { ...(next ?? dates[dates.length - 1]), days, level: level ?? (!next ? 'old' : days < 0 ? 'late' : days <= READY_DAYS ? 'now' : days <= READY_DAYS + 7 ? 'soon' : 'ok') };
+}
+
+/** True when a hardware order has come in. Free text counts only when it says so ("back ordered" does not). */
+export function hardwareReceived(o) {
+  const text = `${o?.receivedText ?? ''} ${o?.status ?? ''}`;
+  if (/partial|back.?order|missing|short|not |waiting/i.test(text)) return false;
+  return Boolean(o?.receivedOn) || /\b(received|rec'?d|here|arrived)\b/i.test(text);
+}
+
+/**
+ * What a job still needs to come in, for the stations that will need it: [{ kind: 'doors' | 'hardware' | 'paint' | 'crown',
+ * on }], `on` being the date it is expected (null when the sheet has none: was it ordered?). A warning, never a lock,
+ * because the sheet's dates can be old. 'crown' is work that was skipped and is due before loading.
+ */
+export function jobNeeds(job, today) {
+  const { stations, current } = jobStations(job);
+  const coming = (d) => (d?.on ? d.on > today : !d?.text);
+  const out = [];
+  if (current === 'cut' || current === 'build') {
+    if (coming(job.doorsArrive)) out.push({ kind: 'doors', on: job.doorsArrive?.on ?? null });
+    const hw = job.hardware ?? [];
+    if (!hw.length || hw.some((o) => !hardwareReceived(o))) out.push({ kind: 'hardware', on: null });
+  }
+  if ((current === 'build' || current === 'finish') && coming(job.paintArrives)) out.push({ kind: 'paint', on: job.paintArrives?.on ?? null });
+  if ((current === 'assemble' || current === 'out') && stations.some((s) => s.steps.some((x) => x.float && !x.done))) out.push({ kind: 'crown', on: null });
+  return out;
+}
+
+/** The station where jobs are piling up: the fullest of Cut to Assemble when it holds three or more, else null. */
+export function trafficJam(counts) {
+  const [key, n] = ['cut', 'build', 'finish', 'assemble'].map((k) => [k, counts[k] ?? 0]).reduce((a, b) => (b[1] > a[1] ? b : a));
+  return n >= 3 ? key : null;
 }
 
 /**
@@ -220,21 +297,24 @@ export function dueInfo(job, today) {
 export function stuckDays(job, now = new Date()) {
   const { current } = jobStations(job);
   if (!current || current === 'paperwork' || current === 'out') return null;
-  const last = Object.values(job.stepTicks ?? {}).map((t) => t.at).filter(Boolean).sort().pop();
+  const [step, last] = Object.entries(job.stepTicks ?? {}).filter(([, t]) => t?.at).map(([k, t]) => [k, t.at]).sort((a, b) => a[1].localeCompare(b[1])).pop() ?? [];
   if (!last) return null;
+  // A later step ticked on the sheet, with no time, means the job has moved since.
+  const names = STATIONS.flatMap((s) => s.steps.map((d) => d.name));
+  if (names.slice(names.indexOf(step) + 1).some((n) => job.steps?.[n] === true && !job.stepTicks?.[n])) return null;
   const days = Math.floor((now - new Date(last)) / 86400000);
   return days > STUCK_DAYS ? days : null;
 }
 
 /**
- * Jobs in the order the shop should finish them: nearest install (or delivery) first, up to two weeks overdue included;
- * then jobs with no date; then jobs whose date is long past and was never closed out. Ties keep the order given.
+ * Jobs in the order the shop should finish them: the date they leave (dueInfo, the date the cards show) first, up to two weeks overdue included;
+ * then jobs whose date is long past and was never closed out; then jobs with no date. Ties keep the order given.
  */
 export function byInstallDate(jobs, today) {
   const key = (j) => {
-    const on = nextVisit(j, today)?.on;
-    if (!on) return '1';
-    return daysBetween(on, today) > OVERDUE_DAYS ? '2' : `0${on}`;
+    const due = dueInfo(j, today);
+    if (!due) return '2';
+    return daysBetween(due.on, today) > OVERDUE_DAYS ? `1${due.on}` : `0${due.on}`;
   };
   return jobs.map((j) => [key(j), j]).sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)).map(([, j]) => j);
 }

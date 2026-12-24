@@ -4,7 +4,7 @@ import { isSheetsConfigured, listSharedSpreadsheets, listTabs, readAllRows, read
 import { SHEETS, addLinkColumn, buildRecords, buildCommentRecords, lastSourceModified, purgeOldVersions, sheetUnchanged, summarize, writeRecords } from './productionSync.js';
 import { MANUAL_LINE_BASE, NORMALIZERS, cleanPartInput, hardwarePartRows, matchOrdersToJobs, readRawRows, summarizeNormalized, writeHardwareParts, writeNormalized } from './productionNormalize.js';
 import { SHOP_ONLY_STEPS, applyAliases, buildJobList, mergeStepTicks, orphanOrders, readAll, shapeForShop } from './productionJobs.js';
-import { activeJobs, stepBlocked } from '../../src/components/production/shopStages.js';
+import { activeJobs, justFinished, stepBlocked } from '../../src/components/production/shopStages.js';
 import { DEAL_SYSTEM, candidateOptions, cleanDecision, cleanInvoiceEdit, dealIdsToName, invoiceAliases, resolveInvoices, resolveLinks, scheduleGroups } from './productionLinks.js';
 import { batchGetDealNames, getAllPipelineDeals } from './hubspot.js';
 import { handleVendors, isVendorAction } from './productionVendorsApi.js';
@@ -274,7 +274,7 @@ export async function handleProduction(req, res, auth) {
         readAll(supabase, tbl('hardware_orders'), 'source_row_id, job_ref, job_name, order_text, ordered_on, ordered_text, received_on, received_text, status, notes', live),
         readAll(supabase, tbl('sheet_rows_raw'), 'row_id, row_number', (q) => q.eq('sheet_key', 'production_status')),
         readAll(supabase, tbl('hardware_parts'), 'id, order_source_row_id, line_no, qty, part_name, source, edited, removed_at'),
-        readAll(supabase, tbl('job_step_ticks'), 'job_row_id, step, done, ticked_by, ticked_at'),
+        readAll(supabase, tbl('job_step_ticks'), 'job_row_id, step, done, ticked_by, ticked_at', (q) => q.order('job_row_id').order('step')),
         readAll(supabase, tbl('job_invoices'), 'job_ref, invoice_number, is_primary, source, added_by, added_at', live),
         readAll(supabase, tbl('order_captures'), 'id, job_ref, created_by, created_at, saved_by, saved_at', (q) => live(q).eq('status', 'saved')),
       ]);
@@ -284,7 +284,7 @@ export async function handleProduction(req, res, auth) {
         rowNumbers: new Map(raw.map((r) => [r.row_id, r.row_number])), parts, ticks,
       });
       res.setHeader('Cache-Control', 'no-store');
-      return res.status(200).json({ jobs: activeJobs(list, today).map(shapeForShop) });
+      return res.status(200).json({ jobs: [...activeJobs(list, today), ...list.filter((j) => justFinished(j))].map(shapeForShop) });
     } catch (e) {
       return res.status(502).json({ error: String(e.message ?? e) });
     }
@@ -302,7 +302,7 @@ export async function handleProduction(req, res, auth) {
         readAll(supabase, tbl('sheet_rows_raw'), 'row_id, row_number', (q) => q.eq('sheet_key', 'production_status')),
         readAll(supabase, tbl('hardware_parts'), 'id, order_source_row_id, line_no, qty, part_name, source, edited, removed_at, vendor_part_id'),
         // Ticks from the Shop view; if they cannot be read the jobs still load, with the sheet's boxes only.
-        readAll(supabase, tbl('job_step_ticks'), 'job_row_id, step, done, ticked_by, ticked_at').catch(() => []),
+        readAll(supabase, tbl('job_step_ticks'), 'job_row_id, step, done, ticked_by, ticked_at', (q) => q.order('job_row_id').order('step')).catch(() => []),
         // A job's extra invoices (db/production/008). If they cannot be read, each job has its own number only.
         readAll(supabase, tbl('job_invoices'), 'job_ref, invoice_number, is_primary, source, added_by, added_at', live).catch(() => []),
         // Parts lists saved from the phone (db/production/013). If they cannot be read, the sheet's orders still show.
@@ -550,9 +550,15 @@ export async function handleProduction(req, res, auth) {
       if (!onJob) return res.status(400).json({ error: 'That step is not on this job' });
       const ticks = tbl('job_step_ticks');
       // The same order rule as the screen, checked against what is saved now: another screen may have moved the job on.
-      const { data: saved, error: savedErr } = await supabase.from(ticks).select('step, done').eq('job_row_id', job.source_row_id);
+      const { data: saved, error: savedErr } = await supabase.from(ticks).select('step, done, ticked_by, ticked_at').eq('job_row_id', job.source_row_id);
       if (savedErr) throw new Error(savedErr.message);
-      const blocked = stepBlocked(mergeStepTicks(job.steps, saved).steps, step, body.done);
+      const now = mergeStepTicks(job.steps, saved);
+      // Already so (a second screen, or a retry after a lost answer): keep the first tick and its time.
+      if ((now.steps[step] === true) === body.done) {
+        const t = now.tickedBy[step];
+        return res.status(200).json({ tick: { step, done: body.done, by: t?.by ?? null, at: t?.at ?? null, ...(t ? {} : { cleared: true }) } });
+      }
+      const blocked = stepBlocked({ steps: now.steps, stepTicks: now.tickedBy }, step, body.done);
       if (blocked) return res.status(409).json({ error: blocked });
       const sheetDone = job.steps?.[step] === true;
       // Every tap is kept as a dated event (dev_job_step_events), including one that undoes a tick, so the time a

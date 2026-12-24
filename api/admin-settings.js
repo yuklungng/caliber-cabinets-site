@@ -6,6 +6,7 @@ import { handleProduction, publicFlags } from './_lib/production.js';
 
 export default async function handler(req, res) {
   const auth = await checkAuth(req);
+  if (auth.unavailable) return res.status(503).json({ error: 'The database did not answer. Try again.' });
   if (!auth.ok) return res.status(401).json({ error: 'Unauthorized' });
 
   // Production module: feature flags for the admin UI, and the module's own endpoint (404 while its flag is off).

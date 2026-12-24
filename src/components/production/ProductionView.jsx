@@ -652,6 +652,7 @@ function JobCard({ job, open, onToggle, onParts, onLinked }) {
               {[
                 (e.deliveryOn || e.deliveryText) && `delivery ${fmtDate(e.deliveryOn, e.deliveryText)}`,
                 (e.installOn || e.installText) && `install ${fmtDate(e.installOn, e.installText)}`,
+                e.fromFinance && 'dates from Financial',
                 e.confirmed && 'confirmed',
                 e.completed && 'completed',
               ].filter(Boolean).join(' · ')}

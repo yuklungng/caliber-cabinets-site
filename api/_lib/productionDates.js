@@ -1,0 +1,108 @@
+/**
+ * Delivery and install dates the office sets in Financial Management (payment_schedule), brought onto the Production jobs.
+ * They win over the dates on the Install Schedule sheet. Everything here only reads.
+ *
+ * Which deal a job belongs to, first hit wins:
+ *   1. the deal someone confirmed for the job (dev_job_links)
+ *   2. a deal holding one of the job's invoice numbers, the job's own number first
+ *   3. for a job in the shop now: the deal of the same QuickBooks customer, when that customer has exactly one. An invoice
+ *      that was voided and billed again keeps its old number on the sheet.
+ * A deal someone marked "not this one" is never used.
+ */
+import { DEAL_SYSTEM } from './productionLinks.js';
+import { readAll } from './productionJobs.js';
+
+export const DATE_COLS = 'hubspot_deal_id, room, qb_invoice_number, delivery_date, install_date';
+
+/** The numbers a job is known by: its own first, then the others in its name ("# 7001 / 7002 - Name") and those added to it. */
+export function jobNumbers(job, invoiceRows = []) {
+  const own = job.isTemp ? [] : [String(job.jobRef).replace(/^#/, '')];
+  const head = /^[\s#\d/&,-]+/.exec(job.name ?? '')?.[0] ?? '';
+  const added = invoiceRows.filter((r) => r.job_ref === job.jobRef && !r.removed_at).map((r) => String(r.invoice_number));
+  return [...new Set([...own, ...added, ...(head.match(/\d{3,6}/g) ?? [])])];
+}
+
+/** Dates for the rooms a job covers. Rooms with none use the latest set on the deal's other rooms, as Financial does. */
+function datesOf(rows, numbers) {
+  const rooms = new Set(rows.filter((r) => numbers.includes(String(r.qb_invoice_number))).map((r) => r.room ?? ''));
+  const pick = (key) => {
+    const all = rows.filter((r) => r[key]);
+    const own = all.filter((r) => rooms.has(r.room ?? ''));
+    // Several of the job's own rooms: the first one to leave the shop is the one that counts.
+    return own.length ? own.map((r) => r[key]).sort()[0] : all.map((r) => r[key]).sort().pop() ?? null;
+  };
+  return { deliveryOn: pick('delivery_date'), installOn: pick('install_date') };
+}
+
+/**
+ * Map jobRef -> { deliveryOn, installOn } for the jobs with a date in Financial.
+ * customerInvoices: Map invoice number -> every invoice number of that customer.
+ */
+export function financeDates(jobs, { schedule, links = [], invoiceRows = [], customerInvoices = new Map() }) {
+  const byDeal = new Map();
+  const dealsOf = new Map();
+  for (const r of schedule) {
+    if (!r.hubspot_deal_id) continue;
+    if (!byDeal.has(r.hubspot_deal_id)) byDeal.set(r.hubspot_deal_id, []);
+    byDeal.get(r.hubspot_deal_id).push(r);
+    if (!r.qb_invoice_number) continue;
+    const n = String(r.qb_invoice_number);
+    if (!dealsOf.has(n)) dealsOf.set(n, new Set());
+    dealsOf.get(n).add(r.hubspot_deal_id);
+  }
+  const out = new Map();
+  for (const job of jobs) {
+    const mine = links.filter((l) => l.system === DEAL_SYSTEM && l.job_ref === job.jobRef);
+    const refused = new Set(mine.filter((l) => l.status === 'rejected').map((l) => l.external_id));
+    const only = (numbers) => {
+      const deals = new Set(numbers.flatMap((n) => [...(dealsOf.get(n) ?? [])]).filter((d) => !refused.has(d)));
+      return deals.size === 1 ? [...deals][0] : null;
+    };
+    const numbers = jobNumbers(job, invoiceRows);
+    let deal = mine.filter((l) => l.status === 'confirmed')
+      .sort((a, b) => String(b.decided_at ?? '').localeCompare(String(a.decided_at ?? '')))[0]?.external_id ?? null;
+    for (const n of deal ? [] : numbers) { deal = only([n]); if (deal) break; }
+    if (!deal && job.inShop === true && !job.isTemp) deal = only(customerInvoices.get(numbers[0]) ?? []);
+    const d = deal ? datesOf(byDeal.get(deal) ?? [], numbers) : null;
+    if (d?.deliveryOn || d?.installOn) out.set(job.jobRef, d);
+  }
+  return out;
+}
+
+/**
+ * The jobs with those dates on their next open visit. Other open rows keep a date only when it is later: a phased job still
+ * shows its next visit, and a date the office has replaced does not come back. A job whose visits are all completed is left alone.
+ */
+export function withFinanceDates(jobs, dates) {
+  return jobs.map((job) => {
+    const d = dates.get(job.jobRef);
+    if (!d) return job;
+    const open = job.installs.filter((e) => !e.completed);
+    if (job.installs.length && !open.length) return job;
+    const blank = { details: null, address: null, contact: null, confirmed: false, completed: false };
+    const first = { ...(open[0] ?? blank), deliveryOn: d.deliveryOn, deliveryText: null, installOn: d.installOn, installText: null, fromFinance: true };
+    const until = d.installOn ?? d.deliveryOn;
+    const rest = open.slice(1).map((e) => ((e.installOn ?? e.deliveryOn ?? '') > until ? e
+      : { ...e, deliveryOn: null, deliveryText: null, installOn: null, installText: null }));
+    return { ...job, installs: [...job.installs.filter((e) => e.completed), first, ...rest] };
+  });
+}
+
+/** Reads what financeDates needs and returns the jobs with their dates. */
+export async function addFinanceDates(supabase, jobs, { linksTable, invoiceRows = [] }) {
+  const [schedule, links] = await Promise.all([
+    readAll(supabase, 'payment_schedule', DATE_COLS),
+    readAll(supabase, linksTable, 'job_ref, system, external_id, status, decided_at'),
+  ]);
+  const known = new Set(schedule.map((r) => String(r.qb_invoice_number ?? '')));
+  const missing = jobs.filter((j) => j.inShop === true && !j.isTemp).map((j) => jobNumbers(j)[0]).filter((n) => !known.has(n));
+  const customerInvoices = new Map();
+  if (missing.length) {
+    const invoices = (q) => q.eq('txn_type', 'Invoice');
+    const own = await readAll(supabase, 'qb_txn', 'doc_number, customer_id', (q) => invoices(q).in('doc_number', missing));
+    const ids = [...new Set(own.map((r) => r.customer_id).filter(Boolean))];
+    const all = ids.length ? await readAll(supabase, 'qb_txn', 'doc_number, customer_id', (q) => invoices(q).in('customer_id', ids)) : [];
+    for (const r of own) customerInvoices.set(String(r.doc_number), all.filter((x) => x.customer_id === r.customer_id && x.doc_number).map((x) => String(x.doc_number)));
+  }
+  return withFinanceDates(jobs, financeDates(jobs, { schedule, links, invoiceRows, customerInvoices }));
+}

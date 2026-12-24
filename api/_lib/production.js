@@ -6,6 +6,7 @@ import { MANUAL_LINE_BASE, NORMALIZERS, cleanPartInput, hardwarePartRows, matchO
 import { SHOP_ONLY_STEPS, applyAliases, buildJobList, mergeStepTicks, orphanOrders, readAll, shapeForShop } from './productionJobs.js';
 import { activeJobs, justFinished, stepBlocked } from '../../src/components/production/shopStages.js';
 import { DEAL_SYSTEM, candidateOptions, cleanDecision, cleanInvoiceEdit, dealIdsToName, invoiceAliases, resolveInvoices, resolveLinks, scheduleGroups } from './productionLinks.js';
+import { addFinanceDates } from './productionDates.js';
 import { batchGetDealNames, getAllPipelineDeals } from './hubspot.js';
 import { handleVendors, isVendorAction } from './productionVendorsApi.js';
 import { handlePriceBooks, isPriceBookAction } from './productionPriceBooksApi.js';
@@ -280,10 +281,12 @@ export async function handleProduction(req, res, auth) {
         readAll(supabase, tbl('order_captures'), 'id, job_ref, created_by, created_at, saved_by, saved_at', (q) => live(q).eq('status', 'saved')),
       ]);
       const aliases = invoiceAliases(invoiceRows, new Set(jobs.map((j) => j.job_ref)));
-      const list = buildJobList({
+      const sheetList = buildJobList({
         jobs, installs: applyAliases(installs0, aliases), hardware: applyAliases([...hardwareSheet, ...captures.map(captureAsOrder)], aliases),
         rowNumbers: new Map(raw.map((r) => [r.row_id, r.row_number])), parts, ticks,
       });
+      // The office's dates; if they cannot be read the call fails too, rather than show the sheet's older ones.
+      const list = await addFinanceDates(supabase, sheetList, { linksTable: tbl('job_links'), invoiceRows });
       res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({ jobs: [...activeJobs(list, today), ...list.filter((j) => justFinished(j))].map(shapeForShop) });
     } catch (e) {
@@ -319,7 +322,7 @@ export async function handleProduction(req, res, auth) {
       // The catalog part each saved line is matched to (vendor, item number, name), for the job card. If it cannot be read,
       // the lines still show, without the link.
       await attachCatalog(supabase, parts).catch(() => {});
-      const list = buildJobList({ jobs, installs, hardware, rowNumbers, parts, ticks });
+      let list = buildJobList({ jobs, installs, hardware, rowNumbers, parts, ticks });
 
       // Deal links. payment_schedule is a live table, read only here; links are in dev_job_links.
       // A failure here never hides the jobs: they load with no link info and a note.
@@ -327,6 +330,7 @@ export async function handleProduction(req, res, auth) {
       let invoiceMap = new Map();
       let linkError = null;
       try {
+        list = await addFinanceDates(supabase, list, { linksTable: tbl('job_links'), invoiceRows });
         const [links, schedule] = await Promise.all([
           readAll(supabase, tbl('job_links'), 'job_ref, system, external_id, room, status, basis, decided_by, decided_at'),
           readAll(supabase, 'payment_schedule', SCHEDULE_COLS),

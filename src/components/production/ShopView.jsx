@@ -14,7 +14,7 @@ const authHeaders = () => ({ Authorization: `Bearer ${sessionStorage.getItem('ad
 
 const BROWN = '#78350f';
 const AMBER = '#b45309';
-const GREEN = '#15803d';
+const DONE = '#1d4ed8';
 const GREY = '#9ca3af';
 
 const fmtDate = (iso, text, opts = { weekday: 'short', month: 'short', day: 'numeric' }) => {
@@ -65,7 +65,7 @@ function ProductionLine({ counts, selected, onSelect }) {
   );
 }
 
-// Six dots for a job card: green done, amber where it is now, grey still to come.
+// Six dots for a job card: blue done, amber where it is now, grey still to come.
 function MiniFlow({ job }) {
   const { stations } = jobStations(job);
   return (
@@ -77,11 +77,11 @@ function MiniFlow({ job }) {
             title={`${s.label}: ${s.state === 'done' ? 'done' : s.state === 'now' ? 'here now' : 'to come'}`}
             style={{
               width: '24px', height: '24px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center',
-              background: s.state === 'done' ? '#dcfce7' : s.state === 'now' ? '#fef3c7' : '#f3f4f6',
+              background: s.state === 'done' ? '#dbeafe' : s.state === 'now' ? '#fef3c7' : '#f3f4f6',
               border: `2px solid ${s.state === 'done' ? '#86efac' : s.state === 'now' ? AMBER : '#e5e7eb'}`,
             }}
           >
-            <StationIcon station={s.key} size={14} color={s.state === 'done' ? GREEN : s.state === 'now' ? AMBER : GREY} />
+            <StationIcon station={s.key} size={14} color={s.state === 'done' ? DONE : s.state === 'now' ? AMBER : GREY} />
           </div>
         </div>
       ))}
@@ -100,7 +100,7 @@ function JobRow({ job, onOpen }) {
       <div style={{ fontSize: '19px', fontWeight: '700', color: '#111827', marginBottom: '8px', wordBreak: 'break-word' }}>{job.name || job.jobRef}</div>
       <MiniFlow job={job} />
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 16px', marginTop: '8px', fontSize: '15px', color: '#44403c' }}>
-        <span>{station ? <>Now: <strong>{station.label}</strong></> : <strong style={{ color: GREEN }}>All done</strong>}</span>
+        <span>{station ? <>Now: <strong>{station.label}</strong></> : <strong style={{ color: DONE }}>All done</strong>}</span>
         {visit && <span>{visit.kind}: <strong>{fmtDate(visit.on, visit.text)}</strong></span>}
         {job.paintColor && <span>Color: <strong>{job.paintColor}</strong></span>}
       </div>
@@ -146,11 +146,11 @@ function JobDetail({ job, onBack, onStep }) {
         style={{
           display: 'inline-flex', alignItems: 'center', gap: '8px', minHeight: '44px', padding: '8px 14px', borderRadius: '999px',
           fontSize: '16px', fontWeight: 600, cursor: canTap ? 'pointer' : 'default', fontFamily: 'inherit',
-          background: st.done ? '#dcfce7' : off ? '#f5f5f4' : '#fff', color: st.done ? '#166534' : off ? '#78716c' : '#44403c',
+          background: st.done ? '#dbeafe' : off ? '#f5f5f4' : '#fff', color: st.done ? '#1e40af' : off ? '#78716c' : '#44403c',
           border: `2px ${off && !st.done ? 'dashed' : 'solid'} ${st.done ? '#86efac' : '#d6d3d1'}`, opacity: saving ? 0.6 : 1,
         }}
       >
-        <span aria-hidden="true" style={{ width: '22px', height: '22px', borderRadius: '6px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: st.done ? GREEN : '#fff', border: `2px solid ${st.done ? GREEN : '#a8a29e'}`, color: '#fff', fontSize: '15px', lineHeight: 1 }}>{st.done ? '✓' : ''}</span>
+        <span aria-hidden="true" style={{ width: '22px', height: '22px', borderRadius: '6px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: st.done ? DONE : '#fff', border: `2px solid ${st.done ? DONE : '#a8a29e'}`, color: '#fff', fontSize: '15px', lineHeight: 1 }}>{st.done ? '✓' : ''}</span>
         {saving ? 'Saving…' : label}
       </button>
     );
@@ -235,8 +235,8 @@ function JobDetail({ job, onBack, onStep }) {
           {stations.map((s, i) => {
             const last = i === stations.length - 1;
             const ring = s.state === 'done' ? '#86efac' : s.state === 'now' ? AMBER : '#e5e7eb';
-            const fill = s.state === 'done' ? '#dcfce7' : s.state === 'now' ? '#fef3c7' : '#fafaf9';
-            const ink = s.state === 'done' ? GREEN : s.state === 'now' ? AMBER : GREY;
+            const fill = s.state === 'done' ? '#dbeafe' : s.state === 'now' ? '#fef3c7' : '#fafaf9';
+            const ink = s.state === 'done' ? DONE : s.state === 'now' ? AMBER : GREY;
             return (
               <li key={s.key} style={{ display: 'flex', gap: '14px' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
@@ -248,7 +248,7 @@ function JobDetail({ job, onBack, onStep }) {
                 <div style={{ paddingBottom: last ? 0 : '14px', paddingTop: '4px', flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: '17px', fontWeight: '700', color: s.state === 'todo' ? '#78716c' : '#111827' }}>
                     {s.label}
-                    {s.state === 'done' && <span style={{ color: GREEN, fontWeight: 600 }}> ✓</span>}
+                    {s.state === 'done' && <span style={{ color: DONE, fontWeight: 600 }}> ✓</span>}
                     {s.state === 'now' && <span style={{ marginLeft: '8px', fontSize: '13px', padding: '2px 8px', borderRadius: '999px', background: AMBER, color: '#fff' }}>HERE NOW</span>}
                   </div>
                   {s.detail && <div style={{ fontSize: '14px', color: '#78716c', marginTop: '2px' }}>{s.detail}</div>}
@@ -282,7 +282,7 @@ function JobDetail({ job, onBack, onStep }) {
                   {o.captured
                     ? `Captured on phone ${new Date(o.captured.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
                     : `Ordered ${fmtDate(o.orderedOn, o.orderedText, { month: 'short', day: 'numeric', year: 'numeric' }) || '(no date)'}`}
-                  {received && <span style={{ color: GREEN, fontWeight: 600 }}> · Received ✓</span>}
+                  {received && <span style={{ color: DONE, fontWeight: 600 }}> · Received ✓</span>}
                   {o.photoUrl && <> · <a href={o.photoUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => { e.preventDefault(); openPhoto(o.photoUrl); }} style={{ color: AMBER }}>Photo</a></>}
                   {o.captured && <> · <button type="button" onClick={() => openCapturePhoto(o.id)} style={{ color: AMBER, background: 'none', border: 0, padding: 0, textDecoration: 'underline', cursor: 'pointer', font: 'inherit' }}>Photo</button></>}
                 </div>

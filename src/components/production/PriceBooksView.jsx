@@ -83,7 +83,7 @@ function Adders({ adders, max = 100 }) {
       <strong style={{ fontSize: '12px' }}>Add-ons</strong>
       {shown.map((a, i) => (
         <span key={i} style={{ fontSize: '12px' }} title={a.raw ?? undefined}>
-          <strong style={{ color: '#166534' }}>{adderText(a)}</strong> {a.label}{a.page ? <span style={{ color: '#9ca3af' }}> (p. {a.page})</span> : ''}
+          <strong style={{ color: '#1e40af' }}>{adderText(a)}</strong> {a.label}{a.page ? <span style={{ color: '#9ca3af' }}> (p. {a.page})</span> : ''}
         </span>
       ))}
       {adders.length > shown.length && <span><button type="button" style={linkBtn} onClick={() => setAll(true)}>Show all {adders.length}</button></span>}
@@ -167,7 +167,7 @@ export function PriceTableDetail({ id, onClose, onChanged }) {
           <span style={{ ...muted, fontSize: '12px' }}>
             {t.book?.title}{t.book?.edition ? ` (${t.book.edition})` : ''} · page {t.page}{t.optionsPage ? ` (options on page ${t.optionsPage})` : ''}{t.book && !t.book.current ? ' · an older edition' : ''}
           </span>
-          <span style={{ fontSize: '12px', color: t.checkedAt ? '#166534' : '#92400e' }}>
+          <span style={{ fontSize: '12px', color: t.checkedAt ? '#1e40af' : '#92400e' }}>
             {t.checkedAt ? `Checked against the page by ${t.checkedBy}, ${fmtDay(t.checkedAt)}` : 'Not checked yet'}{t.editedBy ? ` · last corrected by ${t.editedBy}` : ''}
           </span>
         </div>
@@ -273,7 +273,7 @@ export function PricesPanel({ vendorId, onCount }) {
             style={{ ...card, padding: '8px 12px', textAlign: 'left', cursor: 'pointer', display: 'grid', gap: '2px', font: 'inherit' }}>
             <span style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
               <strong style={{ fontSize: '13px' }}>{t.title}</strong>
-              <span style={{ fontSize: '11px', color: t.checkedAt ? '#166534' : '#92400e' }}>{t.checkedAt ? 'Checked' : 'Not checked yet'}</span>
+              <span style={{ fontSize: '11px', color: t.checkedAt ? '#1e40af' : '#92400e' }}>{t.checkedAt ? 'Checked' : 'Not checked yet'}</span>
             </span>
             <span style={{ ...muted, fontSize: '12px' }}>
               Page {t.page} · {t.rows} rows × {t.columns.length} columns{t.columns.length ? `: ${t.columns.map((c) => c.label || VARIANT[c.variant]).join(' · ').slice(0, 140)}` : ''}
@@ -321,7 +321,7 @@ export function PartPriceTables({ part, onChanged }) {
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', alignItems: 'baseline' }}>
             <span style={{ fontSize: '13px' }}><strong>{t.title}</strong> <span style={muted}>· {t.book?.title}{t.book?.edition ? ` (${t.book.edition})` : ''}</span></span>
             <span style={{ display: 'inline-flex', gap: '8px', alignItems: 'baseline' }}>
-              <span style={{ fontSize: '11px', color: t.checkedAt ? '#166534' : '#92400e' }}>{t.checkedAt ? 'Checked' : 'Not checked yet'}</span>
+              <span style={{ fontSize: '11px', color: t.checkedAt ? '#1e40af' : '#92400e' }}>{t.checkedAt ? 'Checked' : 'Not checked yet'}</span>
               {!t.checkedAt && <button type="button" style={small} disabled={!!busy} onClick={() => check(t.id)} title={`After comparing this table with price page ${t.page}`}>Mark as checked</button>}
             </span>
           </div>
@@ -536,7 +536,7 @@ export function PriceBookRead({ vendorId, onDone, initialFile = null }) {
                 {flagged.length > 12 && <span>and {flagged.length - 12} more.</span>}
               </div>
             </div>
-          ) : result.tables.length > 0 && <span style={{ fontSize: '12px', color: '#166534' }}>Every table passed the reader's checks (a number in every cell, every row labelled, nothing far out of line).</span>}
+          ) : result.tables.length > 0 && <span style={{ fontSize: '12px', color: '#1e40af' }}>Every table passed the reader's checks (a number in every cell, every row labelled, nothing far out of line).</span>}
           {result.tables.length > 0 && (
             <Labeled label="Look at a table before uploading">
               <select style={{ ...field, appearance: 'auto' }} value={look ?? ''} onChange={(e) => setLook(e.target.value === '' ? null : Number(e.target.value))}>

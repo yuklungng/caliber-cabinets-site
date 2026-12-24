@@ -263,9 +263,9 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
                 {flag && <span style={{ color: '#b91c1c', fontWeight: '600' }}>Check quantity</span>}
                 {r.likely && <span style={{ color: '#b45309' }}>Quantity likely, check it</span>}
                 {r.match
-                  ? <span style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', color: '#166534' }}>
+                  ? <span style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', color: '#1e40af' }}>
                       <button type="button" onClick={() => setShowPart({ id: r.match.id, vendor: r.match.vendor })} title="Show the part"
-                        style={{ border: 0, background: 'none', padding: '4px 0', color: '#166534', textDecoration: 'underline', textAlign: 'left', cursor: 'pointer', fontSize: '12px' }}>
+                        style={{ border: 0, background: 'none', padding: '4px 0', color: '#1e40af', textDecoration: 'underline', textAlign: 'left', cursor: 'pointer', fontSize: '12px' }}>
                         Catalog: {[r.match.vendor, r.match.itemNumber, r.match.name].filter(Boolean).join(' · ')}
                       </button>
                       <button type="button" onClick={() => setRow(r.key, { match: null })} title="This is not the right part"
@@ -327,7 +327,7 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
       <p style={{ fontSize: '13px', color: '#6b7280', margin: '0 0 12px' }}>
         Lay the sheet flat in good light and fill the frame with the sheet, so no calendar or screen shows around it. Upright or sideways both work. The list is read on Caliber's server (no AI service), and nothing reaches a job until you check the lines and tap Save. Keep using the Google Sheet as usual during the trial.
       </p>
-      {done && <p style={{ color: '#166534', fontWeight: '600' }}>{done}</p>}
+      {done && <p style={{ color: '#1e40af', fontWeight: '600' }}>{done}</p>}
       {err && <p style={{ color: '#b91c1c' }}>{err}</p>}
       {open?.length > 0 && (
         <div>

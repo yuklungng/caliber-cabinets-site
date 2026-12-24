@@ -25,8 +25,8 @@ const KINDS = [
 const kindLabel = (k) => KINDS.find(([key]) => key === k)?.[1] ?? 'Other';
 const FILE_STATUS = {
   uploading: ['Uploading', '#fef3c7', '#92400e'], uploaded: ['Uploaded, waiting to be read', '#e0f2fe', '#075985'],
-  extracting: ['Upload not finished', '#fef3c7', '#92400e'], extracted: ['Read, parts in use', '#dcfce7', '#166534'],
-  reviewed: ['Done', '#dcfce7', '#166534'], failed: ['Failed', '#fee2e2', '#991b1b'],
+  extracting: ['Upload not finished', '#fef3c7', '#92400e'], extracted: ['Read, parts in use', '#dbeafe', '#1e40af'],
+  reviewed: ['Done', '#dbeafe', '#1e40af'], failed: ['Failed', '#fee2e2', '#991b1b'],
 };
 
 // The drop zone at the top of the Vendors tab: works out whose catalog or price list it is, then reads or imports it
@@ -393,7 +393,7 @@ function PartsPanel({ vendorId, canSeePrices }) {
                 {p.itemNumber && <span style={{ fontSize: '12px', color: '#6b7280' }}>{p.itemNumber}</span>}
                 <span style={{ fontSize: '11px', color: '#9ca3af' }}>{kindLabel(p.kind)}{p.page ? ` · p. ${p.page}` : ''}{p.status === 'active' && !p.reviewedAt ? ' · not checked yet' : ''}</span>
                 {p.status === 'active' && !p.reviewedAt && nonPartReason(p.name) && <span style={{ fontSize: '11px', padding: '1px 5px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', justifySelf: 'start' }}>Probably not a part: {nonPartReason(p.name)}</span>}
-                {canSeePrices && p.price && <span style={{ fontSize: '12px', color: '#166534' }}>{money(p.price.price)} / {p.price.unit} <span style={{ color: '#9ca3af' }}>({fmtDay(p.price.asOf)})</span></span>}
+                {canSeePrices && p.price && <span style={{ fontSize: '12px', color: '#1e40af' }}>{money(p.price.price)} / {p.price.unit} <span style={{ color: '#9ca3af' }}>({fmtDay(p.price.asOf)})</span></span>}
               </button>
             ))}
           </div>

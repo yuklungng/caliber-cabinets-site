@@ -36,7 +36,7 @@ function CatalogPicker({ value, onChange }) {
     <div style={{ marginBottom: '8px', fontSize: '12px', color: '#374151' }}>
       <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
         <span style={{ color: '#6b7280' }}>Catalog part:</span>
-        {value ? <span style={{ color: '#166534' }}>{label(value)}</span> : <span style={{ color: '#9ca3af' }}>none</span>}
+        {value ? <span style={{ color: '#1e40af' }}>{label(value)}</span> : <span style={{ color: '#9ca3af' }}>none</span>}
         {!searching && <button type="button" onClick={() => setSearching(true)} style={smallBtn}>{value ? 'Change' : 'Find part'}</button>}
         {value && <button type="button" onClick={() => onChange(null)} style={{ ...smallBtn, color: '#b91c1c' }}>Unlink</button>}
       </div>
@@ -69,7 +69,7 @@ function CatalogLink({ catalog }) {
   return (
     <>
       <button type="button" onClick={(e) => { e.stopPropagation(); setOpen(true); }} title="Show the catalog part"
-        style={{ display: 'block', border: 0, background: 'none', padding: '1px 0', color: '#166534', fontSize: '11px', textDecoration: 'underline', textAlign: 'left', cursor: 'pointer' }}>
+        style={{ display: 'block', border: 0, background: 'none', padding: '1px 0', color: '#1e40af', fontSize: '11px', textDecoration: 'underline', textAlign: 'left', cursor: 'pointer' }}>
         {[catalog.vendor, catalog.itemNumber, catalog.name].filter(Boolean).join(' · ')}
       </button>
       {open && <PartDetail id={catalog.id} vendor={catalog.vendor} onClose={() => setOpen(false)} />}
@@ -318,7 +318,7 @@ function WeekView({ jobs, onOpenJob }) {
 
 // Payment stage chips, same colours as Financial Management.
 const STATUS_STYLE = {
-  Paid: { background: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0' },
+  Paid: { background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' },
   'Partially Paid': { background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' },
   Invoiced: { background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a' },
   Pending: { background: '#f9fafb', color: '#6b7280', border: '1px solid #e5e7eb' },
@@ -594,7 +594,7 @@ function JobCard({ job, open, onToggle, onParts, onLinked }) {
           <span>{sectionLabel(job.section)}</span>
           {nextWhen && <span>{(nextEvent.installOn || nextEvent.installText) ? 'Install' : 'Delivery'}: {fmtDate(nextEvent.installOn ?? nextEvent.deliveryOn, nextEvent.installText ?? nextEvent.deliveryText)}</span>}
           {job.hardwareOrders > 0 && <span>Hardware orders: {job.hardwareOrders}</span>}
-          {job.link?.state === 'linked' && <span style={{ color: '#15803d' }}>Deal: {shortDealName(job.link.name) || 'linked'}</span>}
+          {job.link?.state === 'linked' && <span style={{ color: '#1d4ed8' }}>Deal: {shortDealName(job.link.name) || 'linked'}</span>}
           {job.link?.state === 'suggested' && <span style={{ color: '#92400e' }}>Deal suggested</span>}
         </div>
       </button>
@@ -603,7 +603,7 @@ function JobCard({ job, open, onToggle, onParts, onLinked }) {
           <DealPanel job={job} onLinked={onLinked} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', margin: '0 0 6px' }}>
             {Object.entries(job.steps).filter(([k, v]) => v || (k !== NO_FACE_FRAMES && k !== NO_CROWN)).map(([k, v]) => (
-              <span key={k} style={{ fontSize: '12px', padding: '3px 8px', borderRadius: '999px', background: v ? '#dcfce7' : '#f3f4f6', color: v ? '#166534' : '#6b7280' }}>
+              <span key={k} style={{ fontSize: '12px', padding: '3px 8px', borderRadius: '999px', background: v ? '#dbeafe' : '#f3f4f6', color: v ? '#1e40af' : '#6b7280' }}>
                 {v ? '✓ ' : ''}{k}
               </span>
             ))}
@@ -679,7 +679,7 @@ function ReceivedChip({ order }) {
   return (
     <span
       title={got ? 'Marked received on the hardware sheet' : 'The sheet has no received date for this order (not tracked since 2021)'}
-      style={{ fontSize: '11px', padding: '2px 6px', borderRadius: '4px', whiteSpace: 'nowrap', ...(got ? { background: '#f0fdf4', color: '#15803d' } : { background: '#f3f4f6', color: '#6b7280' }) }}
+      style={{ fontSize: '11px', padding: '2px 6px', borderRadius: '4px', whiteSpace: 'nowrap', ...(got ? { background: '#eff6ff', color: '#1d4ed8' } : { background: '#f3f4f6', color: '#6b7280' }) }}
     >
       {got ? `Received${when ? ` ${when}` : ''}` : 'Receipt not recorded'}
     </span>
@@ -799,6 +799,48 @@ function PartsView({ jobs, orphans, onOpenJob }) {
           <div style={{ fontSize: '11px', color: '#9ca3af' }}>Items are read from the sheet photos and may contain misread text. Edit them on the job card.</div>
         </div>
       )}
+    </div>
+  );
+}
+
+// Loads the newest sheet copies into the test tables: each sheet is read, then its tidy table is rebuilt. Offered only where
+// the server allows it (sync switched on, test tables), so never on the live site's own tables.
+const SHEET_KEYS = [['production_status', 'Production status'], ['install_schedule', 'Install schedule'], ['hardware_orders', 'Hardware orders'], ['punch_list', 'Punch list']];
+function LoadSheets({ onLoaded }) {
+  const [allowed, setAllowed] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [notes, setNotes] = useState([]);
+  const call = async (action, sheet) => {
+    const r = await fetch(`/api/admin-settings?resource=production&action=${action}${sheet ? `&commit=1&sheet=${sheet}` : ''}`, { method: sheet ? 'POST' : 'GET', headers: authHeaders() });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error ?? `Status ${r.status}`);
+    return d;
+  };
+  useEffect(() => { call('status').then((d) => setAllowed(d.syncEnabled === true && d.mode === 'dev')).catch(() => {}); }, []);
+  if (!allowed) return null;
+  async function run() {
+    setNotes([]);
+    for (const [key, label] of SHEET_KEYS) {
+      setBusy(label);
+      let note;
+      try {
+        const read = await call('sync', key);
+        if (read.skipped) note = 'no change';
+        else {
+          if (key !== 'punch_list') await call('normalize', key);
+          const w = read.written?.jobs ?? {};
+          note = `${w.inserted ?? 0} new, ${w.updated ?? 0} changed, ${w.removed ?? 0} gone`;
+        }
+      } catch (e) { note = `not loaded (${e.message})`; }
+      setNotes((n) => [...n, `${label}: ${note}`]);
+    }
+    setBusy('');
+    onLoaded();
+  }
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', fontSize: '12px', color: '#6b7280' }}>
+      <button type="button" onClick={run} disabled={Boolean(busy)} style={{ padding: '6px 12px', border: '1px solid #d1d5db', borderRadius: '8px', background: '#fff', color: '#374151', cursor: 'pointer' }}>{busy ? `Loading ${busy.toLowerCase()}…` : 'Load the sheet copies'}</button>
+      <span role="status">{notes.join(' · ')}</span>
     </div>
   );
 }
@@ -930,6 +972,7 @@ export default function ProductionView() {
       {!capturing && (<>
       {data && mode === 'shop' && <ShopView jobs={data.jobs} onJobChange={(id, fn) => setData((d) => ({ ...d, jobs: d.jobs.map((j) => (j.id === id ? fn(j) : j)) }))} />}
       {mode === 'office' && (<>
+      <LoadSheets onLoaded={loadJobs} />
       <p style={{ margin: '0 0 12px', color: '#6b7280', fontSize: '13px' }}>
         A copy of the production sheets{data ? ` (${data.mode} tables)` : ''}. Only hardware part lists, deal links, a job's invoices and the Vendors tab can be changed here; all other changes still go in the Google Sheets.
       </p>

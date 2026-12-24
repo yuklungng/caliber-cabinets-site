@@ -1,8 +1,9 @@
 /* global process */
 import { createClient } from '@supabase/supabase-js';
-import { batchGetDealStages, createDealNote, getAllPipelineDeals } from './_lib/hubspot.js';
+import { batchGetDealStages, createDealNote, getAllPipelineDeals, updateDealProperties } from './_lib/hubspot.js';
 import { checkAuth } from './_lib/auth.js';
 import { startConnect, completeConnect, getConnectionStatus, disconnect as qbDisconnect, qbQuery, qbGetInvoice, qbGetEstimate, qbGetInvoicesForCustomer, qbGetPaymentsForCustomer, isRefundedInvoiceNumber } from './_lib/quickbooks.js';
+import { AMOUNT_CONFIRMED_FIELD, confirmedByDeal, confirmationFor } from './_lib/amount-choice.js';
 import { syncLedger, readLedger, reportCheck, liveCustomerBalances } from './_lib/qbo-ledger.js';
 
 // QuickBooks connection actions (qb-status/qb-connect/qb-disconnect) and the
@@ -16,7 +17,8 @@ import { syncLedger, readLedger, reportCheck, liveCustomerBalances } from './_li
 
 // ─── Financial Management: 3-stage payment schedule for Closed Won deals ──────
 // Deliberately independent of admin-leads.js: reads from `leads` and HubSpot
-// read-only, never writes back to either. Schedule rows live in their own
+// read-only. The one exception is resolve-amount, which sets a deal's Quote
+// Amount when staff confirm the QuickBooks estimate is right. Schedule rows live in their own
 // table (`payment_schedule`, keyed by hubspot_deal_id + stage, no FK
 // constraint) so nothing here can affect the Leads pipeline, stage sync, or
 // HubSpot deal data.
@@ -272,8 +274,8 @@ async function syncRoomGroupFromQbo(supabase, { hubspot_deal_id, room, qb_invoic
  * left of the contract total, split by the default stage percentages.
  *
  * Contract total = the lead's Quote Amount when this is the deal's only
- * split, otherwise the estimate's own total. Mismatches come back as warnings
- * (and the estimate total is stored so the UI can flag it later too).
+ * split, otherwise the estimate's own total. The estimate total is stored so
+ * the UI can ask which one is right when they differ (resolve-amount).
  *
  * Returns { rows, warnings }. Throws on QuickBooks/DB failure.
  */
@@ -335,7 +337,13 @@ async function syncRoomGroupFromEstimate(supabase, { hubspot_deal_id, room, qb_e
   const groupCount = new Set((dealRows ?? []).map((r) => r.room ?? '')).size;
 
   const { data: lead } = await supabase.from('leads').select('fields').eq('hubspot_deal_id', hubspot_deal_id).maybeSingle();
-  const quote = Number(lead?.fields?.quote_amount) || 0;
+  // Staff may have confirmed that the Quote Amount is right and the estimate is not (resolve-amount).
+  const { data: choiceRows } = await supabase.from('financial_audit_log').select('*')
+    .eq('hubspot_deal_id', hubspot_deal_id).eq('field', AMOUNT_CONFIRMED_FIELD).order('at', { ascending: false }).limit(1);
+  const choice = confirmedByDeal(choiceRows).get(String(hubspot_deal_id)) ?? null;
+  // A deal that lives only in HubSpot has no lead row here, so a confirmed amount stands in for it.
+  const quote = Number(lead?.fields?.quote_amount) || (choice && Math.abs(choice.estimate - estimateTotal) < 0.01 ? choice.quote : 0);
+  const quoteConfirmed = !!confirmationFor(choice, estimateTotal, quote);
   const quoteGoverns = groupCount === 1 && quote > 0;
   const contractTotal = quoteGoverns ? quote : estimateTotal;
 
@@ -349,9 +357,6 @@ async function syncRoomGroupFromEstimate(supabase, { hubspot_deal_id, room, qb_e
   };
 
   const warnings = [];
-  if (quoteGoverns && Math.abs(estimateTotal - quote) > 0.01) {
-    warnings.push(`The QuickBooks estimate total (${money(estimateTotal)}) doesn't match this lead's Quote Amount (${money(quote)}). Update whichever is out of date. Planned amounts use the Quote Amount.`);
-  }
   if (invoices.length > rows.length) {
     warnings.push(`${invoices.length} invoices exist for this estimate but there are only ${rows.length} payment stages here. The extra ${invoices.length - rows.length} aren't tracked.`);
   }
@@ -392,11 +397,12 @@ async function syncRoomGroupFromEstimate(supabase, { hubspot_deal_id, room, qb_e
   }
 
   invoicedFor.forEach((inv, i) => {
-    if (!inv || estimateTotal <= 0) return;
-    const pct = (Number(inv.TotalAmt) / estimateTotal) * 100;
+    const base = quoteConfirmed ? quote : estimateTotal;
+    if (!inv || base <= 0) return;
+    const pct = (Number(inv.TotalAmt) / base) * 100;
     const expected = pctByStage[rows[i].stage];
     if (expected && Math.abs(pct - expected) > 2) {
-      warnings.push(`Invoice #${inv.DocNumber ?? inv.Id} is ${Math.round(pct * 10) / 10}% of the estimate; ${STAGE_LABELS[rows[i].stage]} is normally ${expected}%.`);
+      warnings.push(`Invoice #${inv.DocNumber ?? inv.Id} is ${Math.round(pct * 10) / 10}% of the ${quoteConfirmed ? 'contract' : 'estimate'}; ${STAGE_LABELS[rows[i].stage]} is normally ${expected}%.`);
     }
   });
 
@@ -723,6 +729,12 @@ async function getDealsWithSchedule(supabase, { syncQbo = false, force = false, 
     }
   }
 
+  // Which deals had their Quote Amount confirmed as the right one (see resolve-amount).
+  const { data: choiceRows, error: choiceErr } = await supabase.from('financial_audit_log').select('*')
+    .eq('field', AMOUNT_CONFIRMED_FIELD).order('at', { ascending: false }).limit(500);
+  if (choiceErr) console.error('[admin-cashflow] amount choices read failed (non-fatal):', choiceErr.message);
+  const choices = confirmedByDeal(choiceRows);
+
   // 7. Assemble result — rows ordered by stage (deposit → production → final),
   //    then alphabetically by room within the same stage.
   return deals.map((d) => {
@@ -766,6 +778,7 @@ async function getDealsWithSchedule(supabase, { syncQbo = false, force = false, 
     }, 0);
     return {
       ...d,
+      amount_confirmed: choices.get(String(d.hubspot_deal_id)) ?? null,
       stages,
       invoiced,
       received,
@@ -1025,6 +1038,74 @@ export default async function handler(req, res) {
         return data;
       }));
       return res.status(200).json({ rows: restored });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  // ── POST ?action=resolve-amount — the QuickBooks estimate and the Quote Amount differ; staff picked the right one.
+  //    use='estimate': the Quote Amount becomes the estimate total (portal + HubSpot).
+  //    use='quote': the Quote Amount stays and the warning stops, until either number changes again.
+  //    QuickBooks is never written to: a wrong estimate is corrected there by the bookkeeper. ──
+  if (req.method === 'POST' && action === 'resolve-amount') {
+    const { hubspot_deal_id, room, use, estimate_total, quote_amount } = req.body ?? {};
+    const quote = Number(quote_amount);
+    if (!hubspot_deal_id) return res.status(400).json({ error: 'Missing hubspot_deal_id' });
+    if (!['estimate', 'quote'].includes(use) || !(quote > 0)) return res.status(400).json({ error: 'Choose the estimate or the quote amount.' });
+    try {
+      const { data: allRows, error: rowsErr } = await supabase
+        .from('payment_schedule').select('room, qb_estimate_id, qb_estimate_total').eq('hubspot_deal_id', hubspot_deal_id);
+      if (rowsErr) throw rowsErr;
+      if (new Set((allRows ?? []).map((r) => r.room ?? '')).size > 1) {
+        return res.status(400).json({ error: 'This deal has several rooms/splits, so one estimate is not the whole contract.' });
+      }
+      const linkedRow = (allRows ?? []).find((r) => r.qb_estimate_id);
+      const estimateTotal = Number(linkedRow?.qb_estimate_total) || 0;
+      if (!linkedRow || estimateTotal <= 0) return res.status(400).json({ error: 'No QuickBooks estimate is linked here.' });
+      const { data: lead, error: leadErr } = await supabase.from('leads').select('id, fields').eq('hubspot_deal_id', hubspot_deal_id).maybeSingle();
+      if (leadErr) throw leadErr;
+      // Never apply a choice made against numbers that have since changed.
+      if (Math.abs(Number(estimate_total) - estimateTotal) > 0.01 || (lead && Math.abs((Number(lead.fields?.quote_amount) || 0) - quote) > 0.01)) {
+        return res.status(409).json({ error: 'One of these amounts has changed since the page loaded. Reload the page and choose again.' });
+      }
+
+      const actor = auth.user?.name ?? auth.user?.email ?? 'Admin';
+      const log = { actor, actor_id: auth.user?.id != null ? String(auth.user.id) : null, hubspot_deal_id, room: room || null };
+      if (use === 'estimate') {
+        // HubSpot first: it is the record for the deal amount, so if it refuses, nothing changes here either.
+        if (process.env.HUBSPOT_ACCESS_TOKEN) await updateDealProperties(hubspot_deal_id, { amount: String(estimateTotal) });
+        if (lead) {
+          const { error } = await supabase.from('leads').update({
+            fields: { ...lead.fields, quote_amount: estimateTotal },
+            last_modified_by: actor,
+            last_modified_at: new Date().toISOString(),
+          }).eq('id', lead.id);
+          if (error) throw error;
+        }
+        const { error: auditErr } = await supabase.from('financial_audit_log').insert({ ...log, field: 'quote_amount', old_value: String(quote), new_value: String(estimateTotal) });
+        if (auditErr) console.error('[admin-cashflow] audit log insert failed (non-fatal):', auditErr.message);
+        try {
+          await createDealNote(hubspot_deal_id, `Quote amount set to $${estimateTotal.toLocaleString('en-US')} by ${actor}, to match the QuickBooks estimate`);
+        } catch (err) {
+          console.error('[admin-cashflow] HubSpot note failed (non-fatal):', err.message);
+        }
+      } else {
+        // This row IS the stored choice, so here a failed insert is an error.
+        const { error } = await supabase.from('financial_audit_log').insert({ ...log, field: AMOUNT_CONFIRMED_FIELD, old_value: String(estimateTotal), new_value: String(quote) });
+        if (error) throw error;
+      }
+
+      // The choice is saved; re-planning the unbilled stages needs QuickBooks and can be retried with Refresh.
+      const saved = use === 'estimate'
+        ? { contract_amount: estimateTotal }
+        : { amount_confirmed: { estimate: estimateTotal, quote, by: actor, at: new Date().toISOString() } };
+      try {
+        const { rows } = await syncRoomGroupFromEstimate(supabase, { hubspot_deal_id, room, qb_estimate_id: linkedRow.qb_estimate_id });
+        return res.status(200).json({ ...saved, rows });
+      } catch (err) {
+        console.error('[admin-cashflow] re-plan after resolve-amount failed:', err.message);
+        return res.status(200).json({ ...saved, rows: [], notice: 'Your choice is saved, but QuickBooks could not be reached to update the payment stages. Click “Refresh from QuickBooks” to finish.' });
+      }
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }

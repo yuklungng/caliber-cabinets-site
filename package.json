@@ -1,7 +1,7 @@
 {
   "name": "caliber-cabinets-site",
   "private": true,
-  "version": "1.4.3",
+  "version": "1.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

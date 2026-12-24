@@ -8,6 +8,7 @@ import { VersionTag } from '../components/VersionTag.jsx';
 import { uploadFiles } from '../lib/uploadFiles.js';
 import { FAQ_CATEGORIES, DEFAULT_FAQ_CATEGORY, sortFaqs } from '../lib/faqCategories.js';
 import { dealInvoiceNumbers, PERIOD_OPTIONS, periodRange, loadPeriodChoice, savePeriodChoice, formatRangeLabel, inRange, periodTotals, openReceivables, buildJobs, backlogTiles, TARGET_JOB_SIZE, todayPacific, daysBetween, customerIndex, agingBuckets, AGING_BUCKETS, priceHoldReminders, reconcile } from '../lib/financeLedger.js';
+import { confirmationFor } from '../../api/_lib/amount-choice.js';
 import { computeActionItems, compareByMilestone, roomDates } from '../lib/actionItems.js';
 
 const supabasePublic = (import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY)
@@ -6737,7 +6738,7 @@ function MilestoneDates({ dealId, room, rows, onSaved, canEdit, compact = false 
     setHistory((d.entries ?? []).filter((e) => (e.room ?? '') === (room || '')));
   }
 
-  const FIELD_LABELS = { delivery_date: 'Delivery', install_date: 'Installation', completion_date: 'Substantial completion', completion_signed: 'Completion signed', completion_signed_date: 'Completion signed date' };
+  const FIELD_LABELS = { delivery_date: 'Delivery', install_date: 'Installation', completion_date: 'Substantial completion', completion_signed: 'Completion signed', completion_signed_date: 'Completion signed date', quote_amount: 'Quote Amount', quote_confirmed: 'Quote Amount kept (estimate → quote)' };
 
   const cell = (label, tip, value, key, accent, disabled) => (
     <label title={tip} style={{ display: 'grid', gap: '3px', minWidth: '132px', flex: '1 1 132px', maxWidth: '190px' }}>
@@ -6913,6 +6914,44 @@ function AddRoomSplitForm({ dealId, onAdded, isMobile }) {
   );
 }
 
+// Pop-up for when a linked QuickBooks estimate and the deal's Quote Amount differ: staff pick the correct one.
+function AmountChoiceDialog({ estimateNumber, estimateTotal, quoteAmount, invoicedTotal, busy, onChoose, onClose }) {
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  const exact = (n) => `$${Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const option = (use, title, amount, result) => (
+    <button key={use} onClick={() => onChoose(use)} disabled={busy} style={{ textAlign: 'left', padding: '14px', border: '2px solid #d1d5db', borderRadius: '10px', background: '#fff', cursor: busy ? 'wait' : 'pointer', display: 'grid', gap: '4px', alignContent: 'start', font: 'inherit' }}>
+      <span style={{ fontSize: '12px', fontWeight: '700', color: '#6b7280' }}>{title}</span>
+      <span style={{ fontSize: '22px', fontWeight: '800', color: '#111827' }}>{exact(amount)}</span>
+      {Math.abs(invoicedTotal - amount) < 0.01 && <span style={{ fontSize: '12px', fontWeight: '700', color: '#111827' }}>✓ Same as the amount invoiced</span>}
+      <span style={{ fontSize: '12px', color: '#4b5563', lineHeight: 1.45 }}>{result}</span>
+    </button>
+  );
+  return (
+    <FixedOverlay>
+      <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 300, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }} onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+        <div role="dialog" aria-modal="true" aria-label="Which amount is correct?" style={{ background: '#fff', borderRadius: '12px', padding: '24px', maxWidth: '560px', width: '100%', maxHeight: '90vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.25)' }}>
+          <h3 style={{ margin: '0 0 6px', fontSize: '17px', fontWeight: '700', color: '#111827' }}>Which amount is correct?</h3>
+          <p style={{ margin: '0 0 16px', fontSize: '13px', color: '#6b7280' }}>
+            The two amounts for this job are different.{invoicedTotal > 0 ? ` Invoiced so far: ${exact(invoicedTotal)}.` : ''}
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
+            {option('estimate', `QuickBooks estimate${estimateNumber ? ` #${estimateNumber}` : ''}`, estimateTotal, 'Changes the Quote Amount to this, here and in HubSpot.')}
+            {option('quote', 'Quote Amount', quoteAmount, 'Keeps this as the contract amount. The estimate in QuickBooks still needs to be corrected there.')}
+          </div>
+          <div style={{ marginTop: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+            <span style={{ fontSize: '12px', color: '#6b7280' }}>{busy ? 'Saving…' : 'Nothing is changed in QuickBooks.'}</span>
+            <button onClick={onClose} disabled={busy} style={{ padding: '7px 14px', background: '#fff', border: '1px solid #d1d5db', borderRadius: '6px', fontSize: '13px', cursor: 'pointer' }}>Decide later</button>
+          </div>
+        </div>
+      </div>
+    </FixedOverlay>
+  );
+}
+
 // Links a deal/room section to QuickBooks. Two ways:
 //  - Estimate (progressive invoicing): the estimate is the contract and each
 //    invoice created from it (50/45/5) becomes one stage, with its own paid status.
@@ -6920,7 +6959,7 @@ function AddRoomSplitForm({ dealId, onAdded, isMobile }) {
 //    3 stages. Kept for jobs that were already linked this way.
 // Both link/unlink/refresh all stage rows in the section at once via the
 // group-scoped backend actions.
-function QbInvoiceLinkControl({ dealId, room, rows, onSynced, contractAmount, singleSection }) {
+function QbInvoiceLinkControl({ dealId, room, rows, onSynced, contractAmount, amountConfirmed, singleSection }) {
   const estimateRow = rows.find((r) => r.qb_estimate_id);
   const linked = !estimateRow && rows[0]?.qb_invoice_id;
   const [searching, setSearching] = useState(false);
@@ -6929,6 +6968,32 @@ function QbInvoiceLinkControl({ dealId, room, rows, onSynced, contractAmount, si
   const [results, setResults] = useState(null);
   const [busy, setBusy] = useState(false);
   const [found, setFound] = useState(null); // invoice #s matched by the last link/refresh
+  const [choosing, setChoosing] = useState(false); // "which amount is correct?" pop-up
+
+  // After linking or refreshing, ask straight away if the two amounts differ and nobody has settled it.
+  function askIfAmountsDiffer(updated) {
+    const total = (updated ?? []).find((r) => r.qb_estimate_id)?.qb_estimate_total;
+    if (!singleSection || !(contractAmount > 0) || total == null) return;
+    if (Math.abs(Number(total) - contractAmount) > 0.01 && !confirmationFor(amountConfirmed, Number(total), contractAmount)) setChoosing(true);
+  }
+
+  async function resolveAmount(use) {
+    setBusy(true);
+    try {
+      const r = await apiCall('/api/admin-cashflow?action=resolve-amount', {
+        method: 'POST',
+        body: { hubspot_deal_id: dealId, room: room || null, use, estimate_total: estimateRow.qb_estimate_total, quote_amount: contractAmount },
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { alert(d.error ?? 'Could not save that choice — please try again.'); return; }
+      const { rows: updated, notice, ...dealPatch } = d;
+      onSynced(dealId, updated, dealPatch);
+      setChoosing(false);
+      if (notice) alert(notice);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function startSearch(nextMode) {
     setMode(nextMode);
@@ -6971,6 +7036,7 @@ function QbInvoiceLinkControl({ dealId, room, rows, onSynced, contractAmount, si
       setQuery('');
       setResults(null);
       showWarnings('Estimate linked.', warnings);
+      askIfAmountsDiffer(updated);
     } finally {
       setBusy(false);
     }
@@ -6992,6 +7058,7 @@ function QbInvoiceLinkControl({ dealId, room, rows, onSynced, contractAmount, si
       onSynced(dealId, updated);
       setFound(invoiceNumbers ?? null);
       showWarnings('Refreshed from QuickBooks.', warnings);
+      askIfAmountsDiffer(updated);
     } finally {
       setBusy(false);
     }
@@ -7025,6 +7092,7 @@ function QbInvoiceLinkControl({ dealId, room, rows, onSynced, contractAmount, si
     const openBalance = invoicedRows.reduce((sum, r) => sum + (Number(r.qb_balance) || 0), 0);
     const mismatch = singleSection && contractAmount > 0 && estimateRow.qb_estimate_total != null
       && Math.abs(estimateRow.qb_estimate_total - contractAmount) > 0.01;
+    const confirmed = mismatch ? confirmationFor(amountConfirmed, estimateRow.qb_estimate_total, contractAmount) : null;
     return (
       <div style={{ display: 'grid', gap: '4px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '12px' }}>
@@ -7041,10 +7109,28 @@ function QbInvoiceLinkControl({ dealId, room, rows, onSynced, contractAmount, si
           {syncedLabel(estimateRow.qb_synced_at)}
           {found ? ` · QuickBooks invoices found on this estimate: ${found.length === 0 ? 'none yet' : found.map((n) => `#${n}`).join(', ')}` : ''}
         </p>
-        {mismatch && (
-          <p style={{ margin: 0, fontSize: '11px', color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '5px', padding: '4px 8px' }}>
-            ⚠ The QuickBooks estimate ({formatMoney(estimateRow.qb_estimate_total)}) doesn't match this lead's Quote Amount ({formatMoney(contractAmount)}). Update whichever is out of date, then refresh.
+        {mismatch && confirmed && (
+          <p style={{ margin: 0, fontSize: '11px', color: '#6b7280' }}>
+            Quote Amount {formatMoney(contractAmount)} confirmed as correct by {confirmed.by} on {new Date(confirmed.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}. The QuickBooks estimate still says {formatMoney(estimateRow.qb_estimate_total)}.{' '}
+            <button onClick={() => setChoosing(true)} disabled={busy} style={{ background: 'none', border: 0, padding: 0, color: '#78350f', textDecoration: 'underline', cursor: 'pointer', fontSize: '11px' }}>Change</button>
           </p>
+        )}
+        {mismatch && !confirmed && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12px', color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '5px', padding: '6px 10px' }}>
+            <span>⚠ The QuickBooks estimate ({formatMoney(estimateRow.qb_estimate_total)}) and the Quote Amount ({formatMoney(contractAmount)}) are different.</span>
+            <button onClick={() => setChoosing(true)} disabled={busy} style={{ padding: '4px 10px', background: '#78350f', color: '#fff', border: 0, borderRadius: '5px', fontSize: '12px', fontWeight: '700', cursor: 'pointer' }}>Choose the correct amount</button>
+          </div>
+        )}
+        {mismatch && choosing && (
+          <AmountChoiceDialog
+            estimateNumber={estimateRow.qb_estimate_number}
+            estimateTotal={estimateRow.qb_estimate_total}
+            quoteAmount={contractAmount}
+            invoicedTotal={invoicedTotal}
+            busy={busy}
+            onChoose={resolveAmount}
+            onClose={() => setChoosing(false)}
+          />
         )}
       </div>
     );
@@ -7199,7 +7285,7 @@ function PaymentScheduleTable({ deal, isMobile, onRowSaved, onRoomAdded, onRowDe
             <div style={{ marginTop: showRoomLabels ? '6px' : 0, marginBottom: '8px' }}>
               <div style={{ display: 'grid', gap: '8px' }}>
                 <MilestoneDates dealId={deal.hubspot_deal_id} room={room} rows={rows} onSaved={onMilestonesSaved} canEdit={canEditMilestones} />
-                <QbInvoiceLinkControl dealId={deal.hubspot_deal_id} room={room} rows={rows} onSynced={onInvoiceSynced} contractAmount={deal.contract_amount} singleSection={groups.length === 1} />
+                <QbInvoiceLinkControl dealId={deal.hubspot_deal_id} room={room} rows={rows} onSynced={onInvoiceSynced} contractAmount={deal.contract_amount} amountConfirmed={deal.amount_confirmed} singleSection={groups.length === 1} />
               </div>
             </div>
             <div style={{ display: 'grid', gap: '10px' }}>
@@ -7252,11 +7338,6 @@ function PaymentScheduleTable({ deal, isMobile, onRowSaved, onRoomAdded, onRowDe
 
   return (
     <div>
-      <div style={{ display: 'grid', gridTemplateColumns: SCHEDULE_GRID_COLS, gap: '10px', marginBottom: '2px' }}>
-        {['Stage', 'Amount', 'Est. Date', 'Invoice Date', 'Paid Date', 'Status'].map((h) => (
-          <p key={h} style={{ margin: 0, fontSize: '10px', fontWeight: '700', color: '#9ca3af', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{h}</p>
-        ))}
-      </div>
       {groups.map(([room, rows]) => (
         <div key={room || '__default__'} style={{ marginTop: showRoomLabels ? '14px' : '0' }}>
           {showRoomLabels && (
@@ -7270,10 +7351,13 @@ function PaymentScheduleTable({ deal, isMobile, onRowSaved, onRoomAdded, onRowDe
           <div style={{ marginBottom: '8px' }}>
             <div style={{ display: 'grid', gap: '8px' }}>
                 <MilestoneDates dealId={deal.hubspot_deal_id} room={room} rows={rows} onSaved={onMilestonesSaved} canEdit={canEditMilestones} />
-                <QbInvoiceLinkControl dealId={deal.hubspot_deal_id} room={room} rows={rows} onSynced={onInvoiceSynced} contractAmount={deal.contract_amount} singleSection={groups.length === 1} />
+                <QbInvoiceLinkControl dealId={deal.hubspot_deal_id} room={room} rows={rows} onSynced={onInvoiceSynced} contractAmount={deal.contract_amount} amountConfirmed={deal.amount_confirmed} singleSection={groups.length === 1} />
               </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: SCHEDULE_GRID_COLS, gap: '10px', alignItems: 'center' }}>
+            {['Stage', 'Amount', 'Est. Date', 'Invoice Date', 'Paid Date', 'Status'].map((h) => (
+              <p key={h} style={{ margin: '6px 0 -4px', fontSize: '10.5px', fontWeight: '700', color: '#6b7280', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{h}</p>
+            ))}
             {rows.map((s) => {
               const status = stagePaymentStatus(s);
               return (
@@ -7950,9 +8034,11 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
   // without merging them here the reset wouldn't show until the next full
   // page load. Recomputes invoiced/received since those fields now can
   // change through this path too.
-  function handleRowsSynced(dealId, updatedRows) {
-    setDeals((prev) => prev.map((d) => {
-      if (d.hubspot_deal_id !== dealId) return d;
+  // dealPatch: deal-level changes that came with the sync (a corrected Quote Amount, or who confirmed it).
+  function handleRowsSynced(dealId, updatedRows, dealPatch = {}) {
+    setDeals((prev) => prev.map((old) => {
+      if (old.hubspot_deal_id !== dealId) return old;
+      const d = { ...old, ...dealPatch };
       const byId = new Map((updatedRows ?? []).map((r) => [r.id, r]));
       const stages = d.stages.map((s) => {
         const u = byId.get(s.id);
@@ -8232,7 +8318,7 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
                         <span
                           key={i.id}
                           title={i.linked ? 'QuickBooks invoice linked to this job' : 'Found in QuickBooks by customer name. Open the job and link it to track its payments here.'}
-                          style={{ display: 'inline-block', marginLeft: '6px', padding: '1px 6px', borderRadius: '5px', fontSize: '11px', fontWeight: '700', whiteSpace: 'nowrap', background: i.linked ? '#f0fdfa' : '#fff', color: i.linked ? '#0f766e' : '#6b7280', border: i.linked ? '1px solid #99f6e4' : '1px dashed #9ca3af' }}
+                          style={{ display: 'inline-block', marginLeft: '6px', padding: '1px 6px', borderRadius: '5px', fontSize: '11px', fontWeight: '700', whiteSpace: 'nowrap', background: i.linked ? '#1d4ed8' : '#fff', color: i.linked ? '#fff' : '#6b7280', border: i.linked ? '1px solid #1d4ed8' : '1px dashed #9ca3af' }}
                         >
                           {invoiceTag(i.doc)}{i.linked ? '' : ' · not linked'}
                         </span>

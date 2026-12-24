@@ -3,6 +3,8 @@
 // (see api/_lib/qbo-ledger.js) and the Closed Won deals from /api/admin-cashflow.
 // Read-only: nothing here creates or changes anything in QuickBooks.
 
+import { expectedDate } from './actionItems.js';
+
 export const PORTAL_START = '2026-07-01';
 export const TARGET_JOB_SIZE = 25000;
 export const PERIOD_STORAGE_KEY = 'caliber.financial.period';
@@ -105,7 +107,7 @@ export function periodTotals(ledger, range) {
  * Money in per month ("YYYY-MM"), for the Cash Inflow chart.
  * received: every QuickBooks customer payment by payment date, less refunds, so a month matches the
  *   Collected tile. Not limited to won deals in the portal. Without QuickBooks: the portal's own paid stages.
- * expected: what won deals still owe, by Est. Date. A date already past can't bring money into a past month,
+ * expected: what won deals still owe, by Est. Date or, without one, the job's own dates (expectedDate). A date already past can't bring money into a past month,
  *   so it counts in the current month, marked late.
  */
 export function monthlyCashInflow(ledger, deals, today = todayPacific()) {
@@ -130,9 +132,11 @@ export function monthlyCashInflow(ledger, deals, today = todayPacific()) {
       const paid = s.paid_date ? amount : Math.max(0, Number(s.qb_paid_amount) || 0);
       if (!fromQuickBooks && paid > 0) add(s.paid_date ?? s.qb_synced_at, 'received', { name: deal.name, stage: s.stage, amount: paid });
       const owed = round2(amount - paid);
-      if (s.paid_date || owed < 1 || !s.est_date) continue;
-      const late = s.est_date.slice(0, 7) < thisMonth;
-      add(late ? thisMonth : s.est_date, 'expected', { name: deal.name, stage: s.stage, amount: owed, late });
+      if (s.paid_date || owed < 1) continue;
+      const due = expectedDate(deal, s);
+      if (!due) continue;
+      const late = due.slice(0, 7) < thisMonth;
+      add(late ? thisMonth : due, 'expected', { name: deal.name, stage: s.stage, amount: owed, late });
     }
   }
   for (const m of months.values()) for (const k of ['receivedItems', 'expectedItems']) m[k].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));

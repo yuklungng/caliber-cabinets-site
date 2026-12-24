@@ -33,6 +33,20 @@ export function roomDates(deal, room) {
   return { delivery: pick('delivery_date'), install: pick('install_date'), completion: pick('completion_date') };
 }
 
+/**
+ * When a stage's money is expected ("YYYY-MM-DD"): its Est. Date, else worked out from the job's dates
+ * (a room with none uses the deal's other rooms): Production 3 weeks before delivery, Final at substantial
+ * completion or installation, a deposit 14 days after its invoice. Null when nothing is known.
+ */
+export function expectedDate(deal, stage) {
+  if (stage.est_date) return String(stage.est_date).slice(0, 10);
+  const { delivery, install, completion } = roomDates(deal, stage.room ?? '');
+  const d = stage.stage === 'final_payment' ? (completion ?? install)
+    : stage.stage === 'production_payment' ? addDays(delivery, -21)
+      : addDays(parseLocalDate(stage.invoice_date), FOLLOW_UP_DAYS);
+  return d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : null;
+}
+
 export function computeActionItems(deals, now = new Date()) {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const daysTo = (d) => Math.round((d - today) / DAY);

@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { addDays, jobTouchesYear, mondayOf, todayIso, weekDays } from './weekSchedule.js';
 import ShopView from './ShopView.jsx';
 import { NO_CROWN, NO_FACE_FRAMES } from './shopStages.js';
+import { officeSections, shortDealName } from './jobRules.js';
+import usePortalJobs from './usePortalJobs.js';
+import OfficeJobs, { PunchImport } from './OfficeJobs.jsx';
+import JobPage from './JobPage.jsx';
 import VendorsView from './VendorsView.jsx';
 import CaptureView from './CaptureView.jsx';
 import { captureCall, openCapturePhoto, openPhoto } from './captureLib.js';
@@ -83,6 +87,8 @@ import { UNUSUAL_QTY, daysBefore, flattenOrders, isReceived, ordersSince, qtyToC
 // (qty and name, saved to dev_hardware_parts), a job's HubSpot deal link (saved to dev_job_links) and which QuickBooks
 // invoices belong to the job (saved to dev_job_invoices). Nothing on this screen can change a sheet, a deal, an
 // invoice or any other record.
+// Once db/production/014 is applied the Jobs tab opens on the current work (OfficeJobs.jsx) and a job opens to its own page
+// (JobPage.jsx, saved by usePortalJobs.js); the full list below it is then the history, reached by searching.
 // It only renders when the server reports PRODUCTION_MODULE_ENABLED and the user is a super admin.
 // A "This week" tab lists the week's deliveries and installs by day (read-only, from the schedule dates).
 // A "Hardware" tab (key 'parts') lists hardware orders across jobs, newest first, with a part search (read-only).
@@ -337,8 +343,6 @@ function StageChips({ stages }) {
   );
 }
 
-// HubSpot deal names start with the form they came from ("Design Consultation – Peter & Deme"); the client is what matters here.
-const shortDealName = (name) => String(name ?? '').replace(/^(Design Consultation|Trade Estimate|Estimate Request)\s*[–-]\s*/i, '').trim();
 // A timestamp shown as the viewer's local date (slicing the UTC string shows tomorrow's date in the evening).
 const fmtStamp = (ts) => new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
@@ -574,7 +578,76 @@ function InvoicesPanel({ job, onChanged }) {
   );
 }
 
-function JobCard({ job, open, onToggle, onParts, onLinked }) {
+// A job's record: deal and invoices, step boxes, hardware lists and schedule rows. On its card in the full list, and under
+// "More" on its own page, where `short` leaves out what the page itself already shows.
+function JobRecord({ job, onParts, onLinked, short }) {
+  return (
+    <div style={{ display: 'grid', gap: '4px' }}>
+      <DealPanel job={job} onLinked={onLinked} />
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', margin: '0 0 6px' }}>
+        {Object.entries(job.steps).filter(([k, v]) => v || (k !== NO_FACE_FRAMES && k !== NO_CROWN)).map(([k, v]) => (
+          <span key={k} style={{ fontSize: '12px', padding: '3px 8px', borderRadius: '999px', background: v ? '#dbeafe' : '#f3f4f6', color: v ? '#1e40af' : '#6b7280' }}>
+            {v ? '✓ ' : ''}{k}
+          </span>
+        ))}
+      </div>
+      {!short && (<>
+        <Line label="Paint / stain">{job.paintColor}</Line>
+        <Line label="PVC tape">{job.pvcTapeColor}</Line>
+        <Line label="Paint ordered">{job.paintOrdered === null ? '' : job.paintOrdered ? 'Yes' : 'No'}</Line>
+        <Line label="Paint arrives">{fmtDate(job.paintArrives.on, job.paintArrives.text)}</Line>
+        <Line label="Doors arrive">{fmtDate(job.doorsArrive.on, job.doorsArrive.text)}</Line>
+      </>)}
+      {job.hardware.length > 0 && (
+        <div style={{ margin: '6px 0 2px' }}>
+          <div style={{ fontSize: '12px', fontWeight: '600', color: '#78350f', marginBottom: '4px' }}>
+            Hardware orders ({job.hardware.length})
+          </div>
+          {job.hardware.map((o, i) => {
+            const received = fmtDate(o.receivedOn, o.receivedText);
+            return (
+              <div key={i} style={{ border: '1px solid #f3f4f6', borderRadius: '6px', padding: '8px 10px', marginBottom: '6px', fontSize: '13px', color: '#374151' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', fontSize: '12px', color: '#6b7280', marginBottom: o.parts.length || o.notes ? '4px' : 0 }}>
+                  {o.captured
+                    ? <span>Captured on phone {new Date(o.captured.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} by {o.captured.by}</span>
+                    : <span>Ordered: {fmtDate(o.orderedOn, o.orderedText) || 'no date'}</span>}
+                  <span>{received ? `Received: ${received}` : 'Not marked received'}</span>
+                  {o.status && <span>Status: {o.status}</span>}
+                </div>
+                {o.photoUrl && (
+                  <div style={{ margin: '0 0 4px' }}>
+                    <a href={o.photoUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => { e.preventDefault(); openPhoto(o.photoUrl); }} style={{ fontSize: '12px', color: '#b45309' }}>View photo</a>
+                  </div>
+                )}
+                {o.captured && (
+                  <div style={{ margin: '0 0 4px' }}>
+                    <button type="button" onClick={() => openCapturePhoto(o.id)} style={{ fontSize: '12px', color: '#b45309', background: 'none', border: 0, padding: 0, textDecoration: 'underline', cursor: 'pointer' }}>View photo</button>
+                  </div>
+                )}
+                <PartsList order={o} onChange={(fn) => onParts(i, fn)} />
+                {o.notes && <div style={{ marginTop: '4px', fontSize: '12px', color: '#6b7280' }}>Notes: {o.notes}</div>}
+              </div>
+            );
+          })}
+          <div style={{ fontSize: '11px', color: '#9ca3af' }}>Items are read from the sheet photos and may contain misread text.</div>
+        </div>
+      )}
+      {!short && job.installs.map((e, i) => (
+        <Line key={i} label={e.details || 'Schedule'}>
+          {[
+            (e.deliveryOn || e.deliveryText) && `delivery ${fmtDate(e.deliveryOn, e.deliveryText)}`,
+            (e.installOn || e.installText) && `install ${fmtDate(e.installOn, e.installText)}`,
+            e.fromFinance && 'dates from Financial',
+            e.confirmed && 'confirmed',
+            e.completed && 'completed',
+          ].filter(Boolean).join(' · ')}
+        </Line>
+      ))}
+    </div>
+  );
+}
+
+function JobCard({ job, open, onToggle, onParts, onLinked, onPage }) {
   const nextEvent = job.installs.find((e) => (e.installOn ?? e.deliveryOn) && !e.completed) ?? job.installs[job.installs.length - 1];
   const nextWhen = nextEvent && (nextEvent.installOn || nextEvent.installText || nextEvent.deliveryOn || nextEvent.deliveryText);
   return (
@@ -600,64 +673,8 @@ function JobCard({ job, open, onToggle, onParts, onLinked }) {
       </button>
       {open && (
         <div style={{ borderTop: '1px solid #f3f4f6', padding: '10px 14px 12px', display: 'grid', gap: '4px' }}>
-          <DealPanel job={job} onLinked={onLinked} />
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', margin: '0 0 6px' }}>
-            {Object.entries(job.steps).filter(([k, v]) => v || (k !== NO_FACE_FRAMES && k !== NO_CROWN)).map(([k, v]) => (
-              <span key={k} style={{ fontSize: '12px', padding: '3px 8px', borderRadius: '999px', background: v ? '#dbeafe' : '#f3f4f6', color: v ? '#1e40af' : '#6b7280' }}>
-                {v ? '✓ ' : ''}{k}
-              </span>
-            ))}
-          </div>
-          <Line label="Paint / stain">{job.paintColor}</Line>
-          <Line label="PVC tape">{job.pvcTapeColor}</Line>
-          <Line label="Paint ordered">{job.paintOrdered === null ? '' : job.paintOrdered ? 'Yes' : 'No'}</Line>
-          <Line label="Paint arrives">{fmtDate(job.paintArrives.on, job.paintArrives.text)}</Line>
-          <Line label="Doors arrive">{fmtDate(job.doorsArrive.on, job.doorsArrive.text)}</Line>
-          {job.hardware.length > 0 && (
-            <div style={{ margin: '6px 0 2px' }}>
-              <div style={{ fontSize: '12px', fontWeight: '600', color: '#78350f', marginBottom: '4px' }}>
-                Hardware orders ({job.hardware.length})
-              </div>
-              {job.hardware.map((o, i) => {
-                const received = fmtDate(o.receivedOn, o.receivedText);
-                return (
-                  <div key={i} style={{ border: '1px solid #f3f4f6', borderRadius: '6px', padding: '8px 10px', marginBottom: '6px', fontSize: '13px', color: '#374151' }}>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', fontSize: '12px', color: '#6b7280', marginBottom: o.parts.length || o.notes ? '4px' : 0 }}>
-                      {o.captured
-                        ? <span>Captured on phone {new Date(o.captured.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} by {o.captured.by}</span>
-                        : <span>Ordered: {fmtDate(o.orderedOn, o.orderedText) || 'no date'}</span>}
-                      <span>{received ? `Received: ${received}` : 'Not marked received'}</span>
-                      {o.status && <span>Status: {o.status}</span>}
-                    </div>
-                    {o.photoUrl && (
-                      <div style={{ margin: '0 0 4px' }}>
-                        <a href={o.photoUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => { e.preventDefault(); openPhoto(o.photoUrl); }} style={{ fontSize: '12px', color: '#b45309' }}>View photo</a>
-                      </div>
-                    )}
-                    {o.captured && (
-                      <div style={{ margin: '0 0 4px' }}>
-                        <button type="button" onClick={() => openCapturePhoto(o.id)} style={{ fontSize: '12px', color: '#b45309', background: 'none', border: 0, padding: 0, textDecoration: 'underline', cursor: 'pointer' }}>View photo</button>
-                      </div>
-                    )}
-                    <PartsList order={o} onChange={(fn) => onParts(i, fn)} />
-                    {o.notes && <div style={{ marginTop: '4px', fontSize: '12px', color: '#6b7280' }}>Notes: {o.notes}</div>}
-                  </div>
-                );
-              })}
-              <div style={{ fontSize: '11px', color: '#9ca3af' }}>Items are read from the sheet photos and may contain misread text.</div>
-            </div>
-          )}
-          {job.installs.map((e, i) => (
-            <Line key={i} label={e.details || 'Schedule'}>
-              {[
-                (e.deliveryOn || e.deliveryText) && `delivery ${fmtDate(e.deliveryOn, e.deliveryText)}`,
-                (e.installOn || e.installText) && `install ${fmtDate(e.installOn, e.installText)}`,
-                e.fromFinance && 'dates from Financial',
-                e.confirmed && 'confirmed',
-                e.completed && 'completed',
-              ].filter(Boolean).join(' · ')}
-            </Line>
-          ))}
+          <JobRecord job={job} onParts={onParts} onLinked={onLinked} />
+          {onPage && <div><button type="button" style={{ ...smallBtn, minHeight: '44px' }} onClick={() => onPage(job.id)}>Going back to this job</button></div>}
         </div>
       )}
     </div>
@@ -868,12 +885,30 @@ export default function ProductionView() {
   const [dealFilter, setDealFilter] = useState('all'); // 'all' | 'linked' | 'suggested' | 'unlinked'
   const year = new Date().getFullYear();
   const scrollTimer = useRef(null);
+  const [pageId, setPageId] = useState(null); // the job open on its own page
+  const [showAll, setShowAll] = useState(false); // the full list without a search
 
   // Reloaded after a deal link changes, so suggestions and payment status stay in step with the server.
-  const loadJobs = () => fetch('/api/admin-settings?resource=production&action=jobs', { headers: authHeaders() })
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Status ${r.status}`))))
-    .then(setData)
-    .catch((e) => setError(e.message));
+  // A list asked for before a field was saved is out of date: it is asked for again once the saving is done.
+  const loadJobs = async () => {
+    try {
+      for (;;) {
+        await saves.current.idle();
+        const before = saves.current.count.current;
+        const r = await fetch('/api/admin-settings?resource=production&action=jobs', { headers: authHeaders() });
+        if (!r.ok) throw new Error(`Status ${r.status}`);
+        const d = await r.json();
+        if (before !== saves.current.count.current) continue;
+        setData(d); setError('');
+        return;
+      }
+    } catch (e) { setError(e.message); }
+  };
+  const setup = data?.setup === true;
+  const portal = usePortalJobs({ setData, reload: loadJobs, enabled: setup && mode === 'office' });
+  const saves = useRef(portal.saver);
+  const sectionsNow = useMemo(() => (setup ? officeSections(data.jobs, todayIso()) : { ready: [], shop: [], back: [] }), [data, setup]);
+  const currentIds = useMemo(() => new Set(Object.values(sectionsNow).flat().map((j) => j.id)), [sectionsNow]);
 
   useEffect(() => {
     loadJobs();
@@ -917,9 +952,18 @@ export default function ProductionView() {
     openJob(job.id);
   }
 
+  function openPage(id) {
+    setPageId(id);
+    setSearchFocused(false);
+    window.scrollTo({ top: 0 });
+  }
+
   // Shows one job open in the list, scrolled into view (used by search suggestions and the week view).
   function openJob(id) {
     setView('jobs');
+    if (currentIds.has(id)) { openPage(id); return; }
+    setPageId(null);
+    setShowAll(true);
     setSection('all');
     setOpenId(id);
     setSearchFocused(false);
@@ -946,13 +990,16 @@ export default function ProductionView() {
     setDealFilter('all');
     setSortKey('newest');
     setOpenId(null);
+    setShowAll(false);
   }
 
   const sortLabel = SORT_OPTIONS.find((o) => o.key === sortKey)?.label ?? 'Sort';
+  const page = setup && view === 'jobs' && pageId ? data.jobs.find((j) => j.id === pageId || j.rowId === pageId) : null;
+  const listing = !setup || showAll || Boolean(searchQuery.trim()); // the full list, or the current work
   const isFiltered = Boolean(searchQuery.trim()) || section !== 'all' || thisYear || dealFilter !== 'all';
 
   return (
-    <div style={{ maxWidth: '720px', margin: '0 auto', padding: '16px' }}>
+    <div style={{ maxWidth: setup && mode === 'office' && view === 'jobs' ? '960px' : '720px', margin: '0 auto', padding: '16px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', margin: '0 0 8px' }}>
         <h2 style={{ margin: 0, color: '#78350f' }}>Production</h2>
         <div role="group" aria-label="View" style={{ display: 'flex', border: '1px solid #e5e7eb', borderRadius: '8px', overflow: 'hidden' }}>
@@ -965,7 +1012,7 @@ export default function ProductionView() {
       {error && <p style={{ color: '#b91c1c' }}>Could not load jobs: {error}</p>}
       {!data && !error && <p style={{ color: '#6b7280', fontSize: '17px' }}>{'Loading jobs…'}</p>}
       {data && capturing && <CaptureView jobs={data.jobs} onClose={() => setCapturing(false)} onSaved={loadJobs} />}
-      {data && !capturing && (
+      {data && !capturing && !(page && mode === 'office') && (
         <button type="button" onClick={() => setCapturing(true)} style={{ width: '100%', margin: '0 0 12px', padding: '12px', fontSize: '16px', fontWeight: '700', borderRadius: '10px', border: '2px solid #78350f', background: '#fff', color: '#78350f', cursor: 'pointer', minHeight: '48px' }}>
           Capture parts list{waiting > 0 && ` · ${waiting} waiting for review`}
         </button>
@@ -973,13 +1020,14 @@ export default function ProductionView() {
       {!capturing && (<>
       {data && mode === 'shop' && <ShopView jobs={data.jobs} onJobChange={(id, fn) => setData((d) => ({ ...d, jobs: d.jobs.map((j) => (j.id === id ? fn(j) : j)) }))} />}
       {mode === 'office' && (<>
-      <LoadSheets onLoaded={loadJobs} />
-      <p style={{ margin: '0 0 12px', color: '#6b7280', fontSize: '13px' }}>
+      {!setup && <LoadSheets onLoaded={loadJobs} />}
+      {data && data.setup === false && <p style={{ margin: '8px 0', color: '#6b7280', fontSize: '13px' }}>Keeping jobs in the portal needs a one-time setup first (db/production/014).</p>}
+      {!setup && <p style={{ margin: '0 0 12px', color: '#6b7280', fontSize: '13px' }}>
         A copy of the production sheets{data ? ` (${data.mode} tables)` : ''}. Only hardware part lists, deal links, a job's invoices and the Vendors tab can be changed here; all other changes still go in the Google Sheets.
-      </p>
+      </p>}
       {data?.linkError && <p style={{ color: '#b45309', fontSize: '13px' }}>Deal links could not be loaded, so jobs show without them. ({data.linkError})</p>}
-      {data && (
-        <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
+      {data && !page && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
           {[['jobs', 'Jobs'], ['week', 'This week'], ['parts', 'Hardware'], ['vendors', 'Vendors']].map(([key, label]) => (
             <button
               key={key}
@@ -996,10 +1044,18 @@ export default function ProductionView() {
       {data && view === 'week' && <WeekView jobs={data.jobs} onOpenJob={openJob} />}
       {data && view === 'vendors' && <VendorsView />}
       {data && view === 'parts' && <PartsView jobs={data.jobs} orphans={data.orphanOrders ?? []} onOpenJob={openJob} />}
-      {data && view === 'jobs' && (
+      {page && (
+        <JobPage key={page.id} job={page} current={currentIds.has(page.id)} ops={portal.ops} saver={portal.saver} datesKnown={!data.linkError} onBack={() => setPageId(null)}>
+          <details className="oj-more" style={{ gridColumn: '1 / -1' }}>
+            <summary>Deal, invoices, steps and hardware lists</summary>
+            <div><JobRecord job={page} short onParts={(orderIdx, fn) => updateParts(page.id, orderIdx, fn)} onLinked={loadJobs} /></div>
+          </details>
+        </JobPage>
+      )}
+      {data && view === 'jobs' && !page && (
         <>
           <div style={{ display: 'flex', gap: '12px', marginBottom: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <select
+            {listing && <select
               value={section}
               onChange={(e) => setSection(e.target.value)}
               aria-label="Section"
@@ -1007,9 +1063,9 @@ export default function ProductionView() {
             >
               <option value="all">All Sections ({data.jobs.length})</option>
               {sections.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
+            </select>}
 
-            <button
+            {listing && <button
               type="button"
               onClick={() => setThisYear((v) => !v)}
               aria-pressed={thisYear}
@@ -1018,9 +1074,9 @@ export default function ProductionView() {
               style={{ ...controlStyle, flexShrink: 0, whiteSpace: 'nowrap', opacity: yearCount ? 1 : 0.5, ...(thisYear ? { background: '#78350f', color: '#fff', borderColor: '#78350f' } : {}) }}
             >
               This year ({yearCount})
-            </button>
+            </button>}
 
-            <select
+            {listing && <select
               value={dealFilter}
               onChange={(e) => setDealFilter(e.target.value)}
               aria-label="Deal link"
@@ -1030,13 +1086,13 @@ export default function ProductionView() {
               <option value="suggested">Deal suggested ({dealCounts.suggested})</option>
               <option value="linked">Deal linked ({dealCounts.linked})</option>
               <option value="unlinked">No deal ({dealCounts.unlinked})</option>
-            </select>
+            </select>}
 
             {/* Search with suggestions */}
             <div style={{ flex: '1 1 100%', order: -1, position: 'relative' }}>
               <input
                 type="search"
-                placeholder="Search jobs"
+                placeholder={setup ? 'Search all jobs, old ones too' : 'Search jobs'}
                 aria-label="Search jobs"
                 value={searchQuery}
                 onChange={(e) => { setSearchQuery(e.target.value); setSearchFocused(true); }}
@@ -1064,19 +1120,28 @@ export default function ProductionView() {
               )}
             </div>
 
-            <button
+            {listing && <button
               type="button"
               onClick={() => setSortKey((k) => SORT_OPTIONS[(SORT_OPTIONS.findIndex((o) => o.key === k) + 1) % SORT_OPTIONS.length].key)}
               title={`Sort: ${sortLabel} — click to cycle`}
               style={{ ...controlStyle, flexShrink: 0, whiteSpace: 'nowrap', width: '120px', textAlign: 'center' }}
             >
               {sortLabel}
-            </button>
+            </button>}
 
-            <button type="button" onClick={handleReset} style={controlStyle}>Reset</button>
+            {listing && <button type="button" onClick={handleReset} style={controlStyle}>{setup ? 'Back to current work' : 'Reset'}</button>}
           </div>
 
-          <p style={{ margin: '0 0 12px', fontSize: '13px', color: '#9ca3af' }}>
+          {!listing && (<>
+            <OfficeJobs sections={sectionsNow} looseVisits={data.looseVisits ?? []} portal={portal} datesKnown={!data.linkError} onOpen={openPage}
+              onStarted={(rowId) => setPageId(rowId)} />
+            <div className="oj" style={{ display: 'grid', gap: '10px' }}>
+              <div><button type="button" className="oj-btn plain" onClick={() => setShowAll(true)}>Show all {data.jobs.length} jobs</button></div>
+              <details className="oj-more"><summary>Google Sheets copies</summary><div><LoadSheets onLoaded={loadJobs} /><PunchImport portal={portal} onDone={loadJobs} /></div></details>
+            </div>
+          </>)}
+
+          {listing && (<><p style={{ margin: '0 0 12px', fontSize: '13px', color: '#9ca3af' }}>
             {filtered.length} job{filtered.length !== 1 ? 's' : ''}{isFiltered ? ' (filtered)' : ''}. Progress counts the step boxes ticked on the sheet.
           </p>
 
@@ -1092,10 +1157,12 @@ export default function ProductionView() {
           ) : (
             <div style={{ display: 'grid', gap: '10px' }}>
               {filtered.map((j) => (
-                <JobCard key={j.id} job={j} open={openId === j.id} onToggle={() => setOpenId(openId === j.id ? null : j.id)} onParts={(orderIdx, fn) => updateParts(j.id, orderIdx, fn)} onLinked={loadJobs} />
+                <JobCard key={j.id} job={j} open={openId === j.id} onToggle={() => setOpenId(openId === j.id ? null : j.id)} onParts={(orderIdx, fn) => updateParts(j.id, orderIdx, fn)} onLinked={loadJobs}
+                  onPage={setup && !currentIds.has(j.id) ? openPage : null} />
               ))}
             </div>
           )}
+          </>)}
         </>
       )}
       </>)}

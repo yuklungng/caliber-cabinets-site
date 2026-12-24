@@ -328,6 +328,8 @@ const FACT_ART = {
   // A plain paint can. Never the job's actual color: a guess from the name would be believed.
   paint: <><path d="M8 17C8 0 40 0 40 17" fill="none" /><path d="M8 17v22c0 3 7 5 16 5s16-2 16-5V17" /><ellipse cx="24" cy="17" rx="16" ry="5" /><path d="M31 21v9a3 3 0 0 0 6 0V20" fillOpacity="1" /></>,
   tape: <><circle cx="22" cy="23" r="18" /><circle cx="22" cy="23" r="7" /><path d="M22 41h23" fill="none" /></>,
+  // Sheet goods, one on the other.
+  materials: <><path d="M4 34l20-9 20 9-20 9z" /><path d="M4 25l20-9 20 9-20 9z" /><path d="M4 16l20-9 20 9-20 9z" fill="#fff" fillOpacity="1" /></>,
   door: <><rect x="9" y="4" width="30" height="40" rx="1" /><rect x="16" y="11" width="16" height="26" /></>,
   hardware: <><path d="M4 9h40v14H4zM4 27h40v14H4z" /><path d="M17 16h14M17 34h14" strokeWidth="5" /></>,
   lock: <><rect x="9" y="21" width="30" height="22" rx="4" /><path d="M15 21v-7a9 9 0 0 1 18 0v7" fill="none" /><path d="M24 29v6" /></>,

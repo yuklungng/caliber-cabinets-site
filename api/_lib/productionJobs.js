@@ -121,6 +121,11 @@ export const shapeForShop = (j) => ({
     id: o.id, orderedOn: o.orderedOn, orderedText: o.orderedText, receivedOn: o.receivedOn, receivedText: o.receivedText,
     status: o.status, notes: o.notes, parts: o.parts.map((p) => ({ id: p.id, qty: p.qty, name: p.name })),
   })),
+  // From the portal's own tables (productionPortal.js); absent until they exist.
+  ...(j.orders ? {
+    stage: j.stage, inShop: j.inShop, orders: j.orders, address: j.address, contact: j.contact,
+    punch: j.punch.map((i) => ({ id: i.id, text: i.text, done: i.done, doneAt: i.doneAt })), visit: j.visit,
+  } : {}),
 });
 
 export function buildJobList({ jobs, installs, hardware, rowNumbers = new Map(), parts = [], ticks = [] }) {
@@ -151,7 +156,8 @@ export function buildJobList({ jobs, installs, hardware, rowNumbers = new Map(),
   }
   installs = applyAliases(installs, moved);
   // A sheet heading such as "JOBS IN THE SHOP" is read as a job: no invoice number, nothing ticked, nothing filled in.
-  jobs = jobs.filter((j) => j !== heading && !(j.ref_is_temp && !(inShop(j) && /[#(]/.test(j.job_name ?? ''))
+  // A job started in the portal is never a heading.
+  jobs = jobs.filter((j) => j !== heading && !(j.ref_is_temp && j.origin !== 'portal' && !(inShop(j) && /[#(]/.test(j.job_name ?? ''))
     && !Object.values(j.steps ?? {}).some((v) => v === true)
     && !inst0.has(j.job_ref) && !hw0.has(j.job_ref)
     && !j.paint_color && !j.pvc_tape_color && !j.priority
@@ -169,6 +175,7 @@ export function buildJobList({ jobs, installs, hardware, rowNumbers = new Map(),
       jobRef: j.job_ref,
       rowId: j.source_row_id ?? null,
       isTemp: j.ref_is_temp,
+      origin: j.origin ?? 'sheet', dealId: j.deal_id ?? null,
       name: j.job_name,
       section: j.section,
       rowNumber: rowNumbers.get(j.source_row_id) ?? null,
@@ -187,7 +194,7 @@ export function buildJobList({ jobs, installs, hardware, rowNumbers = new Map(),
       installs: events.map((e) => ({
         details: e.details,
         address: e.address ?? null, contact: e.contact ?? null,
-        deliveryOn: e.delivery_on, deliveryText: e.delivery_text,
+        deliveryOn: e.delivery_on, deliveryText: e.delivery_text, deliveryTime: e.delivery_time ?? null,
         installOn: e.install_on, installText: e.install_text,
         confirmed: e.confirmed, completed: e.completed,
       })),

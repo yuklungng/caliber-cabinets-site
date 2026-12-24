@@ -11,6 +11,7 @@ import { batchGetDealNames, getAllPipelineDeals } from './hubspot.js';
 import { handleVendors, isVendorAction } from './productionVendorsApi.js';
 import { handlePriceBooks, isPriceBookAction } from './productionPriceBooksApi.js';
 import { handleCapture, isCaptureAction } from './productionCapture.js';
+import { applyPortal, applyStage, handlePortal, isMissingTable, isPortalAction, looseVisits, orderLine, readPortal, shapeItem, withPortalLinks, withoutDoubles } from './productionPortal.js';
 
 // A saved phone capture in the shape of a dev_hardware_orders row, for the job list.
 const captureAsOrder = (c) => ({
@@ -62,9 +63,14 @@ const TABLES = [
   'price_adders',
   'part_price_links',
   'order_captures',
+  'job_details',
+  'job_orders',
+  'job_visits',
+  'job_items',
+  'job_changes',
 ];
 
-export const SHOP_ACTIONS = ['shop-jobs', 'step-set'];
+export const SHOP_ACTIONS = ['shop-jobs', 'step-set', 'order-arrived', 'item-tick'];
 
 export const isProductionModuleEnabled = () => process.env.PRODUCTION_MODULE_ENABLED === '1';
 export const isProductionSyncEnabled = () => process.env.PRODUCTION_SYNC_ENABLED === '1';
@@ -106,7 +112,7 @@ async function attachCatalog(supabase, parts) {
 
 export async function handleProduction(req, res, auth) {
   if (!isProductionModuleEnabled()) return res.status(404).json({ error: 'Not found' });
-  // The shop sign-in (role 'shop', api/_lib/auth.js) may only list the shop's jobs and tick their steps.
+  // The shop sign-in (role 'shop', api/_lib/auth.js) may only list the shop's jobs, tick their steps and punch items, and say that an order is here.
   const shopCall = SHOP_ACTIONS.includes(req.query?.action);
   if (!auth?.isSuperAdmin && !(shopCall && auth?.user?.role === 'shop')) return res.status(403).json({ error: 'Super admin required' });
 
@@ -115,6 +121,8 @@ export async function handleProduction(req, res, auth) {
   if (isPriceBookAction(req.query?.action)) return handlePriceBooks(req, res, auth, { tbl, tableMode });
   // Parts lists captured with a phone camera (db/production/013): productionCapture.js. The OCR models load only on capture-read.
   if (isCaptureAction(req.query?.action)) return handleCapture(req, res, auth, { tbl, tableMode });
+  // Jobs kept in the portal: starting one, its orders, people, visits and punch list (db/production/014): productionPortal.js.
+  if (isPortalAction(req.query?.action)) return handlePortal(req, res, auth, { tbl, tableMode });
 
   if (req.method === 'GET' && req.query?.action === 'status') {
     return res.status(200).json({
@@ -270,7 +278,7 @@ export async function handleProduction(req, res, auth) {
       const today = /^\d{4}-\d{2}-\d{2}$/.test(req.query.today ?? '') ? req.query.today : new Date().toISOString().slice(0, 10);
       // Unlike the office list, a table that cannot be read fails the call: the screen keeps its last good list
       // instead of showing ticked steps as open.
-      const [jobs, installs0, hardwareSheet, raw, parts, ticks, invoiceRows, captures] = await Promise.all([
+      const [jobRows, installs0, hardwareSheet, raw, parts, ticks, invoiceRows, captures, portal] = await Promise.all([
         readAll(supabase, tbl('production_jobs'), '*', live),
         readAll(supabase, tbl('install_events'), '*', live),
         readAll(supabase, tbl('hardware_orders'), 'source_row_id, job_ref, job_name, order_text, ordered_on, ordered_text, received_on, received_text, status, notes', live),
@@ -279,14 +287,16 @@ export async function handleProduction(req, res, auth) {
         readAll(supabase, tbl('job_step_ticks'), 'job_row_id, step, done, ticked_by, ticked_at', (q) => q.order('job_row_id').order('step')),
         readAll(supabase, tbl('job_invoices'), 'job_ref, invoice_number, is_primary, source, added_by, added_at', live),
         readAll(supabase, tbl('order_captures'), 'id, job_ref, created_by, created_at, saved_by, saved_at', (q) => live(q).eq('status', 'saved')),
+        readPortal(supabase, tbl),
       ]);
+      const jobs = withoutDoubles(jobRows);
       const aliases = invoiceAliases(invoiceRows, new Set(jobs.map((j) => j.job_ref)));
       const sheetList = buildJobList({
         jobs, installs: applyAliases(installs0, aliases), hardware: applyAliases([...hardwareSheet, ...captures.map(captureAsOrder)], aliases),
         rowNumbers: new Map(raw.map((r) => [r.row_id, r.row_number])), parts, ticks,
       });
       // The office's dates; if they cannot be read the call fails too, rather than show the sheet's older ones.
-      const list = await addFinanceDates(supabase, sheetList, { linksTable: tbl('job_links'), invoiceRows });
+      const list = applyPortal(await addFinanceDates(supabase, applyStage(sheetList, portal), { linksTable: tbl('job_links'), invoiceRows }), portal);
       res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({ jobs: [...activeJobs(list, today), ...list.filter((j) => justFinished(j))].map(shapeForShop) });
     } catch (e) {
@@ -299,19 +309,22 @@ export async function handleProduction(req, res, auth) {
       const { createClient } = await import('@supabase/supabase-js');
       const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
       const live = (q) => q.is('removed_at', null);
-      const [jobs, installs0, hardwareSheet, raw, parts, ticks, invoiceRows, captures] = await Promise.all([
+      const [jobRows, installs0, hardwareSheet, raw, parts, ticks, invoiceRows, captures, portal] = await Promise.all([
         readAll(supabase, tbl('production_jobs'), '*', live),
         readAll(supabase, tbl('install_events'), '*', live),
         readAll(supabase, tbl('hardware_orders'), 'source_row_id, job_ref, job_name, order_text, ordered_on, ordered_text, received_on, received_text, status, notes, photo_url', live),
         readAll(supabase, tbl('sheet_rows_raw'), 'row_id, row_number', (q) => q.eq('sheet_key', 'production_status')),
         readAll(supabase, tbl('hardware_parts'), 'id, order_source_row_id, line_no, qty, part_name, source, edited, removed_at, vendor_part_id'),
-        // Ticks from the Shop view; if they cannot be read the jobs still load, with the sheet's boxes only.
-        readAll(supabase, tbl('job_step_ticks'), 'job_row_id, step, done, ticked_by, ticked_at', (q) => q.order('job_row_id').order('step')).catch(() => []),
+        readAll(supabase, tbl('job_step_ticks'), 'job_row_id, step, done, ticked_by, ticked_at', (q) => q.order('job_row_id').order('step')),
         // A job's extra invoices (db/production/008). If they cannot be read, each job has its own number only.
         readAll(supabase, tbl('job_invoices'), 'job_ref, invoice_number, is_primary, source, added_by, added_at', live).catch(() => []),
         // Parts lists saved from the phone (db/production/013). If they cannot be read, the sheet's orders still show.
         readAll(supabase, tbl('order_captures'), 'id, job_ref, created_by, created_at, saved_by, saved_at', (q) => live(q).eq('status', 'saved')).catch(() => []),
+        // What the office keeps here (db/production/014). Missing tables are fine; tables that cannot be read fail the call, like
+        // the step ticks: a job shown without its orders or punch list would look like one that has none.
+        readPortal(supabase, tbl),
       ]);
+      const jobs = withoutDoubles(jobRows);
       // A saved capture is shown as one more hardware order on its job, with its parts in dev_hardware_parts.
       const hardware0 = [...hardwareSheet, ...captures.map(captureAsOrder)];
       // Rows the sheets file under a job's secondary invoice number (e.g. #1235) show on that job (#1234).
@@ -322,7 +335,7 @@ export async function handleProduction(req, res, auth) {
       // The catalog part each saved line is matched to (vendor, item number, name), for the job card. If it cannot be read,
       // the lines still show, without the link.
       await attachCatalog(supabase, parts).catch(() => {});
-      let list = buildJobList({ jobs, installs, hardware, rowNumbers, parts, ticks });
+      let list = applyStage(buildJobList({ jobs, installs, hardware, rowNumbers, parts, ticks }), portal);
 
       // Deal links. payment_schedule is a live table, read only here; links are in dev_job_links.
       // A failure here never hides the jobs: they load with no link info and a note.
@@ -331,11 +344,12 @@ export async function handleProduction(req, res, auth) {
       let linkError = null;
       try {
         list = await addFinanceDates(supabase, list, { linksTable: tbl('job_links'), invoiceRows });
-        const [links, schedule] = await Promise.all([
+        const [links0, schedule] = await Promise.all([
           readAll(supabase, tbl('job_links'), 'job_ref, system, external_id, room, status, basis, decided_by, decided_at'),
           readAll(supabase, 'payment_schedule', SCHEDULE_COLS),
         ]);
         const groups = scheduleGroups(schedule);
+        const links = withPortalLinks(links0, list);
         linkMap = resolveLinks(list, { links, groups });
         invoiceMap = resolveInvoices(list, { invoiceRows, linkMap, groups });
         const ids = dealIdsToName(linkMap);
@@ -348,10 +362,13 @@ export async function handleProduction(req, res, auth) {
         // Without the payment schedule the invoices still list, with no stages.
         invoiceMap = resolveInvoices(list, { invoiceRows, linkMap });
       }
+      list = applyPortal(list, portal);
 
       res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({
         mode: tableMode(),
+        setup: portal.setup, // false until db/production/014 is applied: the screens hide what needs it
+        looseVisits: looseVisits(portal),
         linkError,
         jobs: list.map((j) => {
           const inv = invoiceMap.get(j.jobRef) ?? { primary: null, invoices: [], payment: [], suggestions: [] };
@@ -563,7 +580,15 @@ export async function handleProduction(req, res, auth) {
         const t = now.tickedBy[step];
         return res.status(200).json({ tick: { step, done: body.done, by: t?.by ?? null, at: t?.at ?? null, ...(t ? {} : { cleared: true }) } });
       }
-      const blocked = stepBlocked({ steps: now.steps, stepTicks: now.tickedBy }, step, body.done);
+      // The punch list and the materials line decide about steps too (no tables yet = none).
+      const [items, orders] = await Promise.all([
+        supabase.from(tbl('job_items')).select('id, text, done').eq('job_row_id', job.source_row_id).eq('list', 'punch').is('removed_at', null),
+        supabase.from(tbl('job_orders')).select('*').eq('job_row_id', job.source_row_id),
+      ]);
+      for (const r of [items, orders]) if (r.error && !isMissingTable(r.error)) throw new Error(r.error.message);
+      const blocked = stepBlocked({
+        steps: now.steps, stepTicks: now.tickedBy, punch: (items.data ?? []).map(shapeItem), orders: (orders.data ?? []).map((o) => orderLine(o.kind, o, {})),
+      }, step, body.done);
       if (blocked) return res.status(409).json({ error: blocked });
       const sheetDone = job.steps?.[step] === true;
       // Every tap is kept as a dated event (dev_job_step_events), including one that undoes a tick, so the time a

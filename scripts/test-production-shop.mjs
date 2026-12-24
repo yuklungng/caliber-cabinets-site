@@ -208,6 +208,10 @@ check('the shop sign-in reaches the job list and the ticks, and nothing else', (
   const s = '/api/admin-settings';
   assert.equal(call('GET', `${s}?resource=production&action=shop-jobs`), true);
   assert.equal(call('POST', `${s}?resource=production&action=step-set`), true);
+  assert.equal(call('POST', `${s}?resource=production&action=order-arrived`), true);
+  assert.equal(call('POST', `${s}?resource=production&action=item-tick`), true);
+  for (const a of ['ready', 'job-start', 'job-details', 'order-save', 'visit-save', 'item-save', 'punch-import']) for (const m of ['GET', 'POST']) assert.equal(call(m, `${s}?resource=production&action=${a}`), false, `${m} ${a}`);
+  for (const a of ['order-arrived', 'item-tick']) assert.equal(call('GET', `${s}?resource=production&action=${a}`), false);
   for (const [m, u] of [['GET', s], ['PUT', s], ['GET', `${s}?resource=production&action=jobs`], ['POST', `${s}?resource=production&action=part-save`],
     ['GET', '/api/admin-leads'], ['GET', '/api/admin-cashflow?resource=production&action=shop-jobs'], ['GET', '/api/admin-users']]) assert.equal(call(m, u), false, `${m} ${u}`);
   assert.equal(shopMayCall({ method: 'GET', url: `${s}?x`, query: { resource: 'production', action: ['shop-jobs', 'jobs'] } }), false);

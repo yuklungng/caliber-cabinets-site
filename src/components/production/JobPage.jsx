@@ -1,0 +1,229 @@
+import { useState } from 'react';
+import { orderState } from './shopStages.js';
+import { ORDER_LABELS, isInstalled, missingOf, nameParts, openInstall, showDay, stationOf } from './jobRules.js';
+import { FactIcon, StationIcon } from './shopIcons.jsx';
+import { todayIso } from './weekSchedule.js';
+import './officeJobs.css';
+
+// One job on one page: dates, colors, what to order, people, punch list and return visits. Each field saves itself when it is
+// left; there is no Save button. Delivery and install dates are shown only: they are set in Financial.
+
+/** Saving / Saved / Not saved, always in the same place. */
+export function SaveState({ saver }) {
+  if (saver.failed.length) return null; // the yellow bar says it
+  if (saver.pending) return <span className="oj-saved" role="status">Saving…</span>;
+  return <span className="oj-saved ok" role="status">{saver.saved ? '✓ Saved' : ''}</span>;
+}
+
+export function NotSavedBar({ saver }) {
+  if (!saver.failed.length) return null;
+  return (
+    <div className="oj-alarm" role="alert" style={{ margin: '0 0 12px' }}>
+      <span>! Not saved: {saver.failed.map((f) => `${f.label} (${f.error})`).join(', ')}</span>
+      <button type="button" className="oj-btn" onClick={saver.retry}>Try again</button>
+      <button type="button" className="oj-btn" onClick={saver.dismiss}>Undo my change</button>
+    </div>
+  );
+}
+
+/** A text or date field that saves when it is left. What was typed stays in the field until it is saved. */
+export function Field({ label, value, onSave, type = 'text', lines, today, max = 300, className = '', placeholder }) {
+  const [draft, setDraft] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const saved = value ?? '';
+  const send = async (v) => {
+    const ok = await onSave(type === 'date' ? v || null : v);
+    setFailed(!ok);
+    if (ok) setDraft((d) => (d === v ? null : d)); // typed on while it was saving: keep that
+  };
+  const change = (v) => {
+    setDraft(v);
+    // A picked day is complete at once; a cleared or half-typed one waits until the field is left.
+    if (type === 'date' && /^20[2-4]\d-/.test(v) && v !== saved) send(v);
+  };
+  const leave = () => {
+    if (draft === null || (type === 'date' && draft === saved)) { setDraft(null); return; }
+    const v = lines ? draft.trim() : draft.replace(/\s+/g, ' ').trim();
+    if (v === saved) setDraft(null); else if (type !== 'date' || v === '') { setDraft(v); send(v); }
+  };
+  const props = { value: draft ?? saved, placeholder, onChange: (e) => change(e.target.value), onBlur: leave };
+  return (
+    <label className={`oj-field ${className}${failed && draft !== null ? ' bad' : ''}`}>
+      <span>{label}</span>
+      <span className="oj-with">
+        {lines ? <textarea maxLength={max} {...props} /> : <input type={type} maxLength={type === 'date' ? undefined : max} {...props} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />}
+        {today && !(draft ?? saved) && <button type="button" className="oj-btn" onClick={() => { const t = todayIso(); setDraft(t); send(t); }}>Today</button>}
+      </span>
+    </label>
+  );
+}
+
+export function Check({ on, onChange, children, disabled }) {
+  return <button type="button" className="oj-check" aria-pressed={on} disabled={disabled} onClick={() => onChange(!on)}><i>{on && <FactIcon name="check" size={20} color="currentColor" />}</i><span>{children}</span></button>;
+}
+
+const STATE_WORDS = { none: 'None needed', here: 'Here', short: 'Something missing', late: 'Late', coming: 'Coming', unordered: 'Not ordered' };
+const ICON = { materials: 'materials', hardware: 'hardware', doors: 'door' };
+
+function OrderLine({ job, line, ops, today }) {
+  const state = orderState(line, today);
+  const label = ORDER_LABELS[line.kind];
+  const save = (field, name) => (v) => ops.order(job, line.kind, { [field]: v }, `${label}, ${name}`);
+  return (
+    <div className="oj-order">
+      <header>
+        <FactIcon name={ICON[line.kind]} size={34} />
+        <strong>{label}</strong><span className={`oj-chip${state === 'late' || state === 'short' ? ' late' : state === 'here' ? ' good' : ''}`}>{state === 'here' ? '✓ ' : state === 'late' || state === 'short' ? '! ' : ''}{STATE_WORDS[state]}</span>
+        {!line.here && <Check on={line.notNeeded} onChange={save('notNeeded', 'none needed')}>None needed</Check>}
+      </header>
+      {!line.notNeeded && (
+        <div className="three">
+          <Field type="date" label="Ordered" value={line.orderedOn} onSave={save('orderedOn', 'ordered')} today />
+          <Field type="date" label={line.dueText ? `Expected (sheet: ${line.dueText})` : 'Expected'} value={line.dueOn} onSave={save('dueOn', 'expected')} />
+          <Field type="date" label="Came in" value={line.arrivedOn} onSave={save('arrivedOn', 'came in')} today />
+        </div>
+      )}
+      {line.here && !line.notNeeded && <div className="oj-row">
+        <Field label="Something missing?" value={line.shortNote} onSave={save('shortNote', 'what is missing')} max={200} />
+        {line.shortNote && <Check on={Boolean(line.shortArrivedOn)} onChange={(v) => save('shortArrivedOn', 'the rest came in')(v ? today : null)}>The rest came in</Check>}
+      </div>}
+    </div>
+  );
+}
+
+function AddLine({ label, placeholder, onAdd, max = 300 }) {
+  const [text, setText] = useState('');
+  return (
+    <form className="oj-field" onSubmit={async (e) => { e.preventDefault(); const t = text.trim(); if (!t) return; setText(''); if (!(await onAdd(t))) setText((now) => now || t); }}>
+      <span className="oj-with"><input type="text" aria-label={label} placeholder={placeholder} maxLength={max} value={text} onChange={(e) => setText(e.target.value)} /><button type="submit" className="oj-btn" disabled={!text.trim()}>Add</button></span>
+    </form>
+  );
+}
+
+/** Punch items of a job, or of a visit to a job that is not listed. place: { rowId } or { visitId }. */
+export function Items({ place, items, ops }) {
+  return (
+    <>
+      {items.map((i) => (
+        <div key={i.id} className="oj-item">
+          <Check on={i.done} onChange={(v) => ops.tick(place, i, v)}>{i.text}{i.done && i.doneBy ? ` · ${i.doneBy}` : ''}</Check>
+          <button type="button" className="oj-x" aria-label={`Take off the list: ${i.text}`} title="Take off the list" onClick={() => ops.removeItem(place, i)}>×</button>
+        </div>
+      ))}
+      <AddLine label="Add to the punch list" placeholder="What is to fix or bring" onAdd={(text) => ops.item({ ...place, text })} />
+    </>
+  );
+}
+
+export function Visit({ visit, rowId = null, ops, children }) {
+  const save = (field, name) => (v) => ops.visit({ rowId, id: visit.id, changes: { [field]: v }, label: `Return visit, ${name}` });
+  return (
+    <div className="oj-visit">
+      {visit.label && !rowId && <strong>{visit.label}</strong>}
+      <div className="oj-fields">
+        <Field type="date" label="Day" value={visit.on} onSave={save('on', 'day')} />
+        <Field label="Time" value={visit.time} onSave={save('time', 'time')} max={60} />
+        <Field label="Who goes" value={visit.who} onSave={save('who', 'who goes')} max={120} />
+        <Field label="Phone to call" value={visit.phone} onSave={save('phone', 'phone')} max={60} type="tel" />
+      </div>
+      <div className="oj-row">
+        <Check on={visit.confirmed} onChange={save('confirmed', 'confirmed')}>Customer confirmed</Check>
+        <Check on={visit.partsReady} onChange={save('partsReady', 'parts ready')}>Parts ready</Check>
+        <Check on={visit.done} onChange={save('done', 'visit done')}>Visit done</Check>
+        <button type="button" className="oj-btn plain" onClick={() => ops.removeVisit(rowId, visit.id)}>Remove visit</button>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function Missing({ list }) {
+  return <div className="oj-chips">{list.map((m) => <span key={m.key} className={`oj-chip${m.late ? ' late' : ''}`}>{m.late ? '! ' : ''}{m.text}</span>)}</div>;
+}
+
+const Fact = ({ label, children }) => (children ? <p><span className="oj-note">{label}: </span>{children}</p> : null);
+
+/** current: the job is being worked on. An old job is shown to read; only its punch list and visits can be added to. */
+export default function JobPage({ job, current, ops, saver, datesKnown, onBack, children }) {
+  const today = todayIso();
+  const { who, rooms, number } = nameParts(job);
+  const at = stationOf(job);
+  const visit = openInstall(job);
+  const missing = current ? missingOf(job, today, { datesKnown }) : [];
+  const date = (on, text) => (on ? showDay(on) : text || '');
+  const [delivery, install] = [date(visit?.deliveryOn, visit?.deliveryText), date(visit?.installOn, visit?.installText)];
+  const save = (field, label) => (v) => ops.details(job, { [field]: v }, label);
+  const visits = job.visits ?? [];
+  const showPunch = !current || isInstalled(job) || at?.key === 'out' || job.punch.length > 0 || visits.length > 0;
+  const punch = (
+    <section className="oj-box wide">
+      <h3>Punch list and going back</h3>
+      <Items place={{ rowId: job.rowId }} items={job.punch} ops={ops} />
+      {visits.map((v) => <Visit key={v.id} visit={v} rowId={job.rowId} ops={ops} />)}
+      <div><button type="button" className="oj-btn" disabled={saver.pending > 0} onClick={() => ops.visit({ rowId: job.rowId })}>+ Return visit</button></div>
+    </section>
+  );
+  return (
+    <div className="oj">
+      <div className="oj-top"><button type="button" className="oj-btn" onClick={onBack}>‹ Back</button><SaveState saver={saver} /></div>
+      <NotSavedBar saver={saver} />
+      <div className="oj-title">
+        <div><h2>{who}</h2><small>{[rooms, number && `# ${number}`].filter(Boolean).join(' · ')}</small></div>
+        <div className="oj-row">
+          {job.stage === 'ready' ? <><span className="oj-at">Ready to start</span><button type="button" className="oj-btn go" onClick={() => save('stage', 'Put in the shop')('shop')}>Put in the shop</button></>
+            : current && at ? <span className="oj-at"><StationIcon station={at.key} size={32} /> {isInstalled(job) ? 'Installed, going back' : `In the shop: ${at.label}`}</span> : <span className="oj-at">✓ Finished</span>}
+        </div>
+        {missing.length > 0 && <div><p className="oj-note" style={{ marginBottom: '4px' }}>Still missing</p><Missing list={missing} /></div>}
+      </div>
+      <div className="oj-grid" key={saver.resets}>
+        {isInstalled(job) && showPunch && punch}
+        {!(current && isInstalled(job)) && <section className="oj-box">
+          <h3>Dates</h3>
+          {delivery || install ? <div className="oj-dates"><div><span className="oj-note">Delivery</span><strong>{delivery || 'Not set'}</strong></div><div><span className="oj-note">Install</span><strong>{install || 'Not set'}</strong></div></div>
+            : <p>{datesKnown ? 'No date yet.' : 'The dates could not be read just now.'}</p>}
+          <p className="oj-note">{(delivery || install) && !visit?.fromFinance ? 'From the schedule sheet. Set the date in Financial to replace it.' : job.hasDeal === false ? 'Link the deal below, then set the date in Financial.' : visit?.fromFinance ? 'Change dates in Financial.' : 'Set the date in Financial.'}</p>
+        </section>}
+        <section className="oj-box">
+          <h3>Colors</h3>
+          {current ? <>
+            <Field label="Paint or stain" value={job.paintColor} onSave={save('paintColor', 'Paint color')} max={200} />
+            <Field label="Edge band" value={job.pvcTapeColor} onSave={save('pvcTapeColor', 'Edge band color')} max={200} />
+          </> : <><Fact label="Paint or stain">{job.paintColor || 'Not written down'}</Fact><Fact label="Edge band">{job.pvcTapeColor || 'Not written down'}</Fact></>}
+        </section>
+        {current && !isInstalled(job) && (
+          <section className="oj-box wide">
+            <h3>What has to come in</h3>
+            {job.orders.map((o) => <OrderLine key={o.kind} job={job} line={o} ops={ops} today={today} />)}
+          </section>
+        )}
+        <section className="oj-box wide">
+          <h3>Address and people</h3>
+          {current ? (
+            <div className="oj-fields">
+              <Field label="Address" value={job.address} onSave={save('address', 'Address')} className="full" />
+              <Field label="Contact name" value={job.contactName} onSave={save('contactName', 'Contact name')} max={120} />
+              <Field label="Phone" value={job.contactPhone} onSave={save('contactPhone', 'Phone')} type="tel" max={60} />
+              <Field label="Installer" value={job.installer} onSave={save('installer', 'Installer')} max={120} />
+              <Field label="Delivery time" value={job.deliveryTime} onSave={save('deliveryTime', 'Delivery time')} max={60} />
+              <div className="full"><Check on={job.confirmed === true} onChange={save('confirmed', 'Confirmed')}>Customer confirmed the delivery</Check></div>
+              <Field label="Note" value={job.note} onSave={save('note', 'Note')} lines max={1000} className="full" />
+            </div>
+          ) : <><Fact label="Address">{job.address || 'Not written down'}</Fact><Fact label="Contact">{job.contact}</Fact><Fact label="Installer">{job.installer}</Fact><Fact label="Note">{job.note}</Fact></>}
+        </section>
+        {!isInstalled(job) && showPunch && punch}
+        {children}
+        {(job.stage === 'finished' || (current && job.stage !== 'ready')) && (
+          <details className="oj-more" style={{ gridColumn: '1 / -1' }}>
+            <summary>Move this job</summary>
+            <div className="oj-row">
+              {job.stage === 'finished' ? <button type="button" className="oj-btn" onClick={() => save('stage', 'Put back in the shop')('shop')}>Put back in the shop</button> : <>
+                <button type="button" className="oj-btn" onClick={() => save('stage', 'Back to ready')('ready')}>Not in the shop yet</button>
+                <button type="button" className="oj-btn" onClick={() => save('stage', 'Finished')('finished')}>Finished</button>
+                <span className="oj-note">A job finishes by itself when its punch list is done.</span></>}
+            </div>
+          </details>
+        )}
+      </div>
+    </div>
+  );
+}

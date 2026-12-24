@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { STATIONS, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, stationCounts, stuckDays, trafficJam } from './shopStages.js';
+import { STATIONS, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, openPunch, orderState, stationCounts, stuckDays, trafficJam } from './shopStages.js';
 import { FactIcon, SignalIcon, StationIcon, StepIcon } from './shopIcons.jsx';
+import { nameParts } from './jobRules.js';
 import './shopTouch.css';
 
 // The shop touchscreen: a board of the six stations with a card per job, and one job's steps as big pictures.
@@ -21,18 +22,6 @@ const DATE = { month: 'short', day: 'numeric' };
 const dayParts = (n) => (n === 0 ? [null, 'Today'] : n === 1 ? [null, 'Tomorrow'] : [Math.abs(n), `${n === -1 ? 'day' : 'days'}${n < 0 ? ' late' : ''}`]);
 const FULL_CARDS = 3; // a column with more than four jobs shows this many as cards and the rest as rows
 
-// Job names on the sheet come as "# 111 / 112 First Last ( Kitchen / Bath )", with the number or the closing bracket often
-// missing. Split for display only: people look for the customer, then the rooms; the number is small print.
-function nameParts(job) {
-  const raw = String(job.name || job.jobRef || '').replace(/\s+/g, ' ').trim();
-  const num = /^(?:#\s*[\d\s/,&-]*|\d{3,}[\d\s/,&-]*)/.exec(raw)?.[0] ?? '';
-  const rest = raw.slice(num.length).replace(/^[\s–—-]+/, '');
-  const at = rest.indexOf('(');
-  const who = (at < 0 ? rest : rest.slice(0, at)).trim();
-  if (!who) return { who: raw, rooms: '', number: '' };
-  return { who, rooms: at < 0 ? '' : rest.slice(at + 1).replace(/\)\s*$/, '').trim(), number: num.replace(/[\s/,&-]+$/, '').replace(/^#\s*/, '') };
-}
-
 function JobName({ job, mini }) {
   const { who, rooms, number } = nameParts(job);
   return <>{!mini && number && <span className="st-num"># {number}</span>}<span className="st-who">{who}</span>{!mini && rooms && <span className="st-rooms">{rooms}</span>}</>;
@@ -47,8 +36,8 @@ function DueBadge({ due, big, mini, rooms }) {
       <SignalIcon level={level} size={big ? 68 : mini ? 40 : 60} />
       <span className="st-when">
         {!due && rooms ? <><span className="st-rooms">{rooms}</span><span className="st-sr">{word}</span></> : <span className="st-days">{n != null && <b>{n}</b>} {word}</span>}
-        {due && level !== 'punch' && !mini && (
-          <span className="st-date"><FactIcon name={due.kind === 'Install' ? 'house' : 'truck'} size={28} color="currentColor" /> {fmt(due.on, DAY)} {fmt(due.on, DATE)}</span>
+        {due?.on && !mini && (
+          <span className="st-date"><FactIcon name={due.kind === 'Delivery' ? 'truck' : 'house'} size={28} color="currentColor" /> {fmt(due.on, DAY)} {fmt(due.on, DATE)}</span>
         )}
       </span>
     </span>
@@ -56,7 +45,7 @@ function DueBadge({ due, big, mini, rooms }) {
 }
 
 // What a job is still waiting for, read out by a screen reader; the card shows the picture.
-const NEEDS = { doors: 'Doors not here', hardware: 'Hardware not here', paint: 'Paint not here', crown: 'Crown and fillers not done' };
+const NEEDS = { materials: 'Materials not here', doors: 'Doors not here', hardware: 'Hardware not here', paint: 'Paint not here', crown: 'Crown and fillers not done' };
 const NEED_ICON = { doors: 'door' };
 
 function JobCard({ job, today, onOpen, mini }) {
@@ -66,12 +55,14 @@ function JobCard({ job, today, onOpen, mini }) {
   const due = dueInfo(job, today);
   const stuck = stuckDays(job);
   const needs = jobNeeds(job, today);
+  const left = openPunch(job); // while someone has to go back, the punch list is what is next
+  const nextPic = next ? <StepIcon step={next.name} station={current} size={64} /> : left && current === 'out' ? <StepIcon step="Punch list done" station="out" size={64} /> : null;
   if (mini) {
     return (
       <button type="button" className={`st-card mini ${due?.level ?? 'none'}`} onClick={() => onOpen(job.id)}>
         <span className="st-card-name"><JobName job={job} mini /></span>
         <DueBadge due={due} mini rooms={nameParts(job).rooms} />
-        {next && <span className="st-next"><StepIcon step={next.name} station={current} size={56} /></span>}
+        {nextPic && <span className="st-next">{nextPic}</span>}
       </button>
     );
   }
@@ -80,14 +71,14 @@ function JobCard({ job, today, onOpen, mini }) {
       <span className="st-card-name"><JobName job={job} /></span>
       <DueBadge due={due} />
       <span className="st-card-foot">
-        {next && <span className="st-next"><StepIcon step={next.name} station={current} size={64} /> {next.label}</span>}
+        {nextPic && <span className="st-next">{nextPic} {next ? next.label : `${left} to do`}</span>}
         <span className="st-pips" aria-label={`${here?.steps.filter((s) => s.done).length ?? 0} of ${here?.steps.length ?? 0} done here`}>
           {here?.steps.map((s) => <i key={s.name} className={s.done ? 'on' : ''} />)}
         </span>
       </span>
       {needs.length > 0 && (
         <span className="st-needs">
-          {needs.map((n) => <span key={n.kind} className="st-need"><span className="st-sr">{NEEDS[n.kind]}</span><FactIcon name={NEED_ICON[n.kind] ?? n.kind} color="currentColor" /> {n.on ? fmt(n.on, DATE) : n.kind === 'crown' ? '' : '?'}</span>)}
+          {needs.map((n) => <span key={n.kind} className={`st-need${n.state ? ' late' : ''}`}><span className="st-sr">{NEEDS[n.kind]}</span>{n.state && <SignalIcon level="late" size={36} />}<FactIcon name={NEED_ICON[n.kind] ?? n.kind} color="currentColor" /> {n.state === 'short' ? 'Short' : n.on ? fmt(n.on, DATE) : n.kind === 'crown' ? '' : '?'}</span>)}
         </span>
       )}
       {stuck && <span className="st-stuck"><FactIcon name="hourglass" size={30} color="currentColor" /> No change for {stuck} days</span>}
@@ -147,13 +138,44 @@ function Fact({ icon, label, arrives, children }) {
   );
 }
 
-function JobScreen({ job, today, onBack, onStep, notSaved }) {
+// Materials, hardware and doors: what came in. The whole row is the button.
+const ORDERS = { materials: ['materials', 'Materials'], hardware: ['hardware', 'Hardware'], doors: ['door', 'Doors, drawers'] };
+function OrderRow({ line, today, busy, just, onTap }) {
+  const state = orderState(line, today);
+  const [icon, label] = ORDERS[line.kind];
+  const on = line.dueOn ? `${fmt(line.dueOn, DAY)} ${fmt(line.dueOn, DATE)}` : line.dueText ?? 'Ordered';
+  const words = { none: 'None on this job', here: 'Here', short: `Missing: ${line.shortNote}`, late: `Late: ${on}`, coming: on, unordered: 'Not ordered' }[state];
+  return (
+    <button type="button" className={`st-order ${state}${busy ? ' busy' : ''}${just ? ' just' : ''}`} aria-pressed={state === 'here'} disabled={state === 'none'} onClick={() => onTap(line, state)}>
+      <span className="st-fact-pic"><FactIcon name={icon} size={56} /></span>
+      <span className="st-order-text"><strong>{label}</strong><small>{state === 'coming' && <FactIcon name="truck" size={28} color="currentColor" />}{(state === 'late' || state === 'short') && <SignalIcon level="late" size={32} />}{words}</small></span>
+      {state === 'here' ? <em className="st-check"><FactIcon name="check" size={48} color="currentColor" /></em>
+        : state === 'none' ? <em className="st-check"><FactIcon name="minus" size={48} color="currentColor" /></em>
+          : <span className="st-here"><FactIcon name="hand" size={44} color="currentColor" />Here</span>}
+    </button>
+  );
+}
+
+// What is left to fix, one big line each.
+function PunchList({ items, busy, nudge, onTap }) {
+  return (
+    <section className={`st-punch${nudge ? ' nudge' : ''}`} aria-label="Punch list">
+      {items.map((i) => (
+        <button key={i.id} type="button" className={`${i.done ? 'done' : ''}${busy === i.id ? ' busy' : ''}`} aria-pressed={i.done} onClick={() => onTap(i)}>
+          <i>{i.done && <FactIcon name="check" size={48} color="currentColor" />}</i><span>{i.text}</span>
+        </button>
+      ))}
+    </section>
+  );
+}
+
+function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
   const { stations, current } = jobStations(job);
   const [picked, setPicked] = useState(null); // a station looked at by hand; otherwise the one the job is at
   const [held, setHeld] = useState(null); // the station of the step just saved, kept in view for a moment so its tick is seen
   const [busy, setBusy] = useState(null);
-  const [last, setLast] = useState(null); // the step just finished, for Undo
-  const [asking, setAsking] = useState(null); // a question in the middle of the screen: { kind: 'undo' | 'load' | 'finish', name, label }
+  const [last, setLast] = useState(null); // what was just finished, for Undo: { name, label, station, icon, undo }
+  const [asking, setAsking] = useState(null); // a question in the middle of the screen: { kind: 'undo' | 'load' | 'finish', name, label, icon, undo }
   const [hint, setHint] = useState(null); // why a tap did nothing: the step to do (or undo) first
   const timers = useRef({});
   const quietUntil = useRef(0);
@@ -164,15 +186,35 @@ function JobScreen({ job, today, onBack, onStep, notSaved }) {
   // A second tap of a gloved hand must not land on a tile that has just appeared under it.
   useEffect(() => { quietUntil.current = Date.now() + QUIET_MS; }, [station.key]);
 
-  async function save(name, label, done) {
+  // go(done) saves; the same call the other way round is the Undo.
+  async function run({ name, label, station: at, icon, go }, done) {
     if (busy) return;
-    const at = STATIONS.find((s) => s.steps.some((d) => d.name === name || d.na === name))?.key ?? station.key;
     setBusy(name); setAsking(null); setHint(null); setLast(null);
-    setHeld(at); setPicked(null); clearTimeout(timers.current.held);
-    const saved = await onStep(job, name, done, label);
+    if (at) { setHeld(at); setPicked(null); clearTimeout(timers.current.held); }
+    const saved = await go(done);
     setBusy(null);
-    later('held', saved ? HOLD_MS : 0, () => setHeld(null));
-    if (saved && done) { setLast({ name, label, station: at }); later('undo', UNDO_MS, () => setLast(null)); }
+    if (at) later('held', saved ? HOLD_MS : 0, () => setHeld(null));
+    if (saved && done) { setLast({ name, label, station: at, icon, undo: () => run({ name, label, station: at, icon, go }, false) }); later('undo', UNDO_MS, () => setLast(null)); }
+  }
+
+  function save(name, label, done) {
+    const at = STATIONS.find((s) => s.steps.some((d) => d.name === name || d.na === name))?.key ?? station.key;
+    return run({ name, label, station: at, icon: <StepIcon step={name} station={at} size={200} />, go: (on) => onStep(job, name, on, label) }, done);
+  }
+
+  function tapOrder(line, state) {
+    if (busy || Date.now() < quietUntil.current) return;
+    const [pic, label] = ORDERS[line.kind];
+    const it = { name: line.kind, label, station: station.key, icon: <span className="st-ask-pic"><FactIcon name={pic} size={150} /></span>, go: (on) => onHere(job, line.kind, on, label) };
+    if (state === 'here') setAsking({ kind: 'undo', name: line.kind, label, icon: it.icon, question: 'Here?', no: 'Not here', yes: 'Here', undo: () => run(it, false) });
+    else run(it, true);
+  }
+
+  function tapItem(item) {
+    if (busy || Date.now() < quietUntil.current) return;
+    const it = { name: item.id, label: item.text, station: 'out', icon: <StepIcon step="Punch list done" station="out" size={200} />, go: (on) => onItem(job, item, on) };
+    if (item.done) setAsking({ kind: 'undo', name: item.id, label: item.text, icon: it.icon, undo: () => run(it, false) });
+    else run(it, true);
   }
 
   function tap(st) {
@@ -186,7 +228,8 @@ function JobScreen({ job, today, onBack, onStep, notSaved }) {
     }
     if (st.passed) return;
     if (!st.canUndo) { point({ icon: 'undo', name: st.undoFirst.name, label: st.undoFirst.label, at: st.undoFirst.at }); return; }
-    setAsking({ kind: 'undo', name: st.na?.on ? st.na.name : st.name, label: st.label });
+    const name = st.na?.on ? st.na.name : st.name;
+    setAsking({ kind: 'undo', name, label: st.label, icon: <StepIcon step={name} station={station.key} size={200} />, undo: () => save(name, st.label, false) });
   }
 
   function none(st) {
@@ -195,6 +238,13 @@ function JobScreen({ job, today, onBack, onStep, notSaved }) {
 
   const due = dueInfo(job, today);
   const distinct = (k) => [...new Set((job.installs ?? []).map((e) => e[k]).filter(Boolean))];
+  // The portal's order lines replace what the sheet said about paint, doors and hardware coming in.
+  // Wood that was ticked or cut without an order written down was there: no "Not ordered" about it.
+  const woodHere = stations.some((s) => s.steps.some((x) => x.name === 'Materials Checked' && x.done));
+  const orders = job.orders?.filter((o) => !(o.kind === 'materials' && woodHere && orderState(o, today) === 'unordered')) ?? null;
+  const installed = stations.at(-1).steps.some((s) => s.name === 'Installed' && s.done); // nothing left to come in
+  const punch = station.key === 'out' ? job.punch ?? [] : [];
+  const orOne = (list, one) => (list.length ? list : [one].filter(Boolean));
   const date = (d) => (d?.on ? `${fmt(d.on, DAY)} ${fmt(d.on, DATE)}` : d?.text);
   const hardware = job.hardware ?? [];
   const nextStep = station.steps.find((s) => !s.done && !s.locked)?.name; // the one drawn biggest
@@ -215,7 +265,8 @@ function JobScreen({ job, today, onBack, onStep, notSaved }) {
         ))}
       </nav>
       <div className="st-job-body">
-        <div key={station.key} className={`st-tiles st-${station.key}`}>
+        <div key={station.key} className={`st-tiles st-${station.key}${punch.length ? ' with-punch' : ''}`}>
+          {punch.length > 0 && <PunchList items={punch} busy={busy} nudge={hint?.name === 'Punch list done'} onTap={tapItem} />}
           {station.steps.map((st) => {
             const naOn = Boolean(st.na?.on);
             const state = st.done ? 'done' : st.locked ? 'locked' : 'ready';
@@ -236,21 +287,22 @@ function JobScreen({ job, today, onBack, onStep, notSaved }) {
           })}
         </div>
         <aside className="st-facts">
-          {distinct('address').map((v) => <Fact key={v} icon="pin" label="Address">{v}</Fact>)}
-          {distinct('contact').map((v) => <Fact key={v} icon="phone" label="Contact">{v}</Fact>)}
+          {!installed && orders?.map((o) => <OrderRow key={o.kind} line={o} today={today} busy={busy === o.kind} just={last?.name === o.kind} onTap={tapOrder} />)}
+          {orOne(distinct('address'), job.address).map((v) => <Fact key={v} icon="pin" label="Address">{v}</Fact>)}
+          {orOne(distinct('contact'), job.contact).map((v) => <Fact key={v} icon="phone" label="Contact">{v}</Fact>)}
           {job.paintColor && <Fact icon="paint" label="Paint / stain">{job.paintColor}</Fact>}
           {job.pvcTapeColor && <Fact icon="tape" label="Edge band">{job.pvcTapeColor}</Fact>}
-          {date(job.paintArrives) && <Fact icon="paint" label="Paint arrives" arrives>{date(job.paintArrives)}</Fact>}
-          {date(job.doorsArrive) && <Fact icon="door" label="Doors arrive" arrives>{date(job.doorsArrive)}</Fact>}
-          {hardware.length === 0 && <Fact icon="hardware" label="Hardware">No order</Fact>}
+          {!orders && date(job.paintArrives) && <Fact icon="paint" label="Paint arrives" arrives>{date(job.paintArrives)}</Fact>}
+          {!orders && date(job.doorsArrive) && <Fact icon="door" label="Doors arrive" arrives>{date(job.doorsArrive)}</Fact>}
+          {!orders && hardware.length === 0 && <Fact icon="hardware" label="Hardware">No order</Fact>}
           {hardware.length > 0 && (
             <div className="st-hardware">
               <h2><FactIcon name="hardware" size={48} /> Hardware</h2>
               {hardware.map((o, i) => (
                 <div key={o.id ?? i}>
-                  {hardwareReceived(o)
+                  {!orders && (hardwareReceived(o)
                     ? <p className="st-in"><FactIcon name="check" size={32} color="currentColor" /> Here</p>
-                    : <p className="st-coming"><FactIcon name="truck" size={32} color="currentColor" /> Coming</p>}
+                    : <p className="st-coming"><FactIcon name="truck" size={32} color="currentColor" /> Coming</p>)}
                   {o.parts.map((p, k) => <p key={p.id ?? k}><b>{p.qty ?? '–'}</b>{p.name}</p>)}
                   {o.notes && <p className="st-note">{o.notes}</p>}
                 </div>
@@ -267,13 +319,13 @@ function JobScreen({ job, today, onBack, onStep, notSaved }) {
         </button>
       )}
       {!notSaved && !hint && last && (
-        <div className="st-bar good" role="status"><StepIcon step={last.name} station={last.station} size={76} /><span><FactIcon name="check" size={40} color="currentColor" /> {last.label}</span><button type="button" onClick={() => save(last.name, last.label, false)}><FactIcon name="undo" size={48} color="currentColor" /> Undo</button></div>
+        <div className="st-bar good" role="status">{last.icon}<span><FactIcon name="check" size={40} color="currentColor" /> {last.label}</span><button type="button" onClick={last.undo}><FactIcon name="undo" size={48} color="currentColor" /> Undo</button></div>
       )}
       {asking?.kind === 'load' && <LoadCheck onYes={() => save(asking.name, asking.label, true)} onClose={() => setAsking(null)} />}
       {asking?.kind === 'undo' && (
-        <Ask title={asking.label} question="Done?" picture={<StepIcon step={asking.name} station={station.key} size={200} />} onClose={() => setAsking(null)}>
-          <button type="button" className="yes" onClick={() => save(asking.name, asking.label, false)}><FactIcon name="undo" size={48} color="currentColor" /> Not done</button>
-          <button type="button" onClick={() => setAsking(null)}><FactIcon name="check" size={48} color="currentColor" /> Done</button>
+        <Ask title={asking.label} question={asking.question ?? 'Done?'} picture={asking.icon} onClose={() => setAsking(null)}>
+          <button type="button" className="yes" onClick={asking.undo}><FactIcon name="undo" size={48} color="currentColor" /> {asking.no ?? 'Not done'}</button>
+          <button type="button" onClick={() => setAsking(null)}><FactIcon name="check" size={48} color="currentColor" /> {asking.yes ?? 'Done'}</button>
         </Ask>
       )}
       {asking?.kind === 'finish' && (
@@ -328,7 +380,7 @@ function NotSaved({ failed, onRetry, onDismiss }) {
   const at = STATIONS.find((s) => s.steps.some((d) => d.name === failed.step || d.na === failed.step))?.key;
   return (
     <div className="st-bar bad" role="alert">
-      <StepIcon step={failed.step} station={at} size={76} />
+      {failed.kind ? <span className="st-ask-pic"><FactIcon name={ORDERS[failed.kind][0]} size={64} /></span> : <StepIcon step={failed.item ? 'Punch list done' : failed.step} station={failed.item ? 'out' : at} size={76} />}
       <span><FactIcon name="wifiOff" size={44} color="currentColor" /> Not saved: {nameParts(failed.job).who}, {failed.label}</span>
       <button type="button" onClick={onRetry}><FactIcon name="retry" size={48} color="currentColor" /> Try again</button>
       <button type="button" className="shut" onClick={onDismiss} aria-label="Close"><FactIcon name="close" size={48} color="currentColor" /></button>
@@ -336,7 +388,11 @@ function NotSaved({ failed, onRetry, onDismiss }) {
   );
 }
 
-export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onRetry, failed, onRetrySave, onDismiss }) {
+/** What a job says now about the thing a failed tap was for. */
+const isSaved = (job, f) => (f.kind ? orderState(job.orders?.find((o) => o.kind === f.kind) ?? {}, '') === 'here'
+  : f.item ? job.punch?.find((i) => i.id === f.item)?.done === true : job.steps[f.step] === true) === f.done;
+
+export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onHere, onItem, onRetry, failed, onRetrySave, onDismiss }) {
   const [openId, setOpenId] = useState(null);
   const open = openId && jobs?.find((j) => j.id === openId);
   const idle = useRef(null);
@@ -351,16 +407,16 @@ export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onRe
     return () => { clearTimeout(idle.current); window.removeEventListener('pointerdown', again); };
   }, [openId]);
 
-  async function step(...args) {
+  const kept = (save) => async (...args) => {
     clearTimeout(idle.current); // never leave the job while its tick is being saved
-    const saved = await onStep(...args);
+    const saved = await save(...args);
     homeIn(saved ? AFTER_TICK_MS : IDLE_MS);
     return saved;
-  }
+  };
 
   // The answer may have been lost after the tick was saved; once the fresh list shows it, there is nothing to report.
   const lost = failed && jobs?.find((j) => j.id === failed.job.id);
-  const notSaved = lost && (lost.steps[failed.step] === true) !== failed.done
+  const notSaved = lost && !isSaved(lost, failed)
     ? <NotSaved failed={failed} onRetry={onRetrySave} onDismiss={onDismiss} /> : null;
 
   return (
@@ -368,7 +424,7 @@ export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onRe
       {offline && <button type="button" className="st-offline" onClick={onRetry}><FactIcon name="wifiOff" size={44} color="currentColor" /><span>No connection. {loadedAt ? `Last updated ${loadedAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.` : ''} Tap to try again.</span><FactIcon name="retry" size={44} color="currentColor" /></button>}
       {!jobs && !offline && <p className="st-wait">Loading…</p>}
       {jobs && (open
-        ? <JobScreen key={open.id} job={open} today={today} onBack={() => setOpenId(null)} onStep={step} notSaved={notSaved} />
+        ? <JobScreen key={open.id} job={open} today={today} onBack={() => setOpenId(null)} onStep={kept(onStep)} onHere={kept(onHere)} onItem={kept(onItem)} notSaved={notSaved} />
         : <><Board jobs={jobs} today={today} onOpen={setOpenId} />{notSaved && <div className="st-over-board">{notSaved}</div>}</>)}
     </div>
   );

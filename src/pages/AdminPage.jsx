@@ -7888,7 +7888,16 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
   const [loadError, setLoadError] = useState('');
   const [expandedId, setExpandedId] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [sortKey, setSortKey] = useState('newest');
+  // The chosen sort is remembered in this browser until it is changed or Reset.
+  const [sortKey, setSortKey] = useState(() => {
+    try {
+      const saved = localStorage.getItem('admin_financial_sort');
+      return FINANCIAL_SORT_OPTIONS.some((o) => o.key === saved) ? saved : 'newest';
+    } catch { return 'newest'; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('admin_financial_sort', sortKey); } catch { /* ignore */ }
+  }, [sortKey]);
   const [exporting, setExporting] = useState(false);
   const [syncErrors, setSyncErrors] = useState([]);
   const [syncPending, setSyncPending] = useState(0);
@@ -8309,22 +8318,23 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
               <div key={d.hubspot_deal_id} id={`financial-deal-${d.hubspot_deal_id}`} style={{ background: '#fff', border: isExpanded ? '1px solid #78350f' : '1px solid #e5e7eb', borderRadius: '8px', overflow: 'hidden', transition: 'border-color 0.2s' }}>
                 <div
                   onClick={() => setExpandedId(isExpanded ? null : d.hubspot_deal_id)}
-                  style={{ padding: '16px 20px', cursor: 'pointer', display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1.5fr 1fr 1fr 1fr 90px', gap: '10px', alignItems: 'center' }}
+                  style={{ padding: '16px 20px', cursor: 'pointer', display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1.5fr 1fr 1fr 1fr 90px', gap: isMobile ? '6px' : '2px 10px', alignItems: 'center' }}
                 >
+                  {/* Name and invoice badges get the card's full width, so badges only wrap when the line is really full. */}
+                  <p style={{ gridColumn: '1 / -1', margin: 0, fontSize: '14px', fontWeight: '700', color: '#111827', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 6px' }}>
+                    <span>{d.name}</span>
+                    {(invoicesByDeal.get(d.hubspot_deal_id) ?? []).map((i) => (
+                      <span
+                        key={i.id}
+                        title={i.linked ? 'QuickBooks invoice linked to this job' : 'Found in QuickBooks by customer name. Open the job and link it to track its payments here.'}
+                        style={{ padding: '1px 6px', borderRadius: '5px', fontSize: '11px', fontWeight: '700', whiteSpace: 'nowrap', background: i.linked ? '#1d4ed8' : '#fff', color: i.linked ? '#fff' : '#6b7280', border: i.linked ? '1px solid #1d4ed8' : '1px dashed #9ca3af' }}
+                      >
+                        {invoiceTag(i.doc)}{i.linked ? '' : ' · not linked'}
+                      </span>
+                    ))}
+                  </p>
                   <div>
-                    <p style={{ margin: 0, fontSize: '14px', fontWeight: '700', color: '#111827' }}>
-                      {d.name}
-                      {(invoicesByDeal.get(d.hubspot_deal_id) ?? []).map((i) => (
-                        <span
-                          key={i.id}
-                          title={i.linked ? 'QuickBooks invoice linked to this job' : 'Found in QuickBooks by customer name. Open the job and link it to track its payments here.'}
-                          style={{ display: 'inline-block', marginLeft: '6px', padding: '1px 6px', borderRadius: '5px', fontSize: '11px', fontWeight: '700', whiteSpace: 'nowrap', background: i.linked ? '#1d4ed8' : '#fff', color: i.linked ? '#fff' : '#6b7280', border: i.linked ? '1px solid #1d4ed8' : '1px dashed #9ca3af' }}
-                        >
-                          {invoiceTag(i.doc)}{i.linked ? '' : ' · not linked'}
-                        </span>
-                      ))}
-                    </p>
-                    <p style={{ margin: '2px 0 0', fontSize: '12px', color: '#9ca3af' }}>Closed {formatDate(d.closed_at)}</p>
+                    <p style={{ margin: 0, fontSize: '12px', color: '#9ca3af' }}>Closed {formatDate(d.closed_at)}</p>
                     {milestoneSummary(d.stages) && <p style={{ margin: '3px 0 0', fontSize: '11.5px', fontWeight: '600', color: '#92400e' }}>{milestoneSummary(d.stages)}</p>}
                   </div>
                   {!isMobile && (

@@ -7088,8 +7088,11 @@ function QbInvoiceLinkControl({ dealId, room, rows, onSynced, contractAmount, am
 
   if (estimateRow) {
     const invoicedRows = rows.filter((r) => r.qb_invoice_id);
-    const invoicedTotal = invoicedRows.reduce((sum, r) => sum + (Number(r.qb_total) || 0), 0);
-    const openBalance = invoicedRows.reduce((sum, r) => sum + (Number(r.qb_balance) || 0), 0);
+    // One invoice can cover every stage, so count each invoice once.
+    const invoices = [...new Map(invoicedRows.map((r) => [r.qb_invoice_id, r])).values()];
+    const fullInvoice = invoices.length === 1 && invoicedRows.length > 1;
+    const invoicedTotal = invoices.reduce((sum, r) => sum + (Number(r.qb_total) || 0), 0);
+    const openBalance = invoices.reduce((sum, r) => sum + (Number(r.qb_balance) || 0), 0);
     const mismatch = singleSection && contractAmount > 0 && estimateRow.qb_estimate_total != null
       && Math.abs(estimateRow.qb_estimate_total - contractAmount) > 0.01;
     const confirmed = mismatch ? confirmationFor(amountConfirmed, estimateRow.qb_estimate_total, contractAmount) : null;
@@ -7098,7 +7101,7 @@ function QbInvoiceLinkControl({ dealId, room, rows, onSynced, contractAmount, am
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '12px' }}>
           <span style={badgeStyle}>QB Estimate #{estimateRow.qb_estimate_number ?? estimateRow.qb_estimate_id}</span>
           <span style={{ color: '#374151' }}>
-            Contract {formatMoney(estimateRow.qb_estimate_total)} · Invoiced {formatMoney(invoicedTotal)} ({invoicedRows.length} of {rows.length}) · Open balance {formatMoney(openBalance)}
+            Contract {formatMoney(estimateRow.qb_estimate_total)} · Invoiced {formatMoney(invoicedTotal)} ({fullInvoice ? 'one invoice for all stages' : `${invoicedRows.length} of ${rows.length}`}) · Open balance {formatMoney(openBalance)}
           </span>
           <button onClick={refresh} disabled={busy} title="Check QuickBooks for new invoices and payments on this estimate" style={refreshBtn}>
             {busy ? 'Checking…' : '🔄 Refresh from QuickBooks'}
@@ -7224,9 +7227,10 @@ function syncedLabel(ts) {
 }
 
 // Small caption under a stage name when its section is linked to an estimate.
-function stageEstimateHint(s) {
+function stageEstimateHint(s, rows) {
   if (!s.qb_estimate_id) return null;
   if (!s.qb_invoice_id) return 'Planned · not invoiced yet';
+  if (rows.some((r) => r !== s && r.qb_invoice_id === s.qb_invoice_id)) return `Part of Inv #${s.qb_invoice_number ?? s.qb_invoice_id}`;
   const pct = s.qb_estimate_total > 0 && s.qb_total != null ? Math.round((s.qb_total / s.qb_estimate_total) * 1000) / 10 : null;
   return `Inv #${s.qb_invoice_number ?? s.qb_invoice_id}${pct != null ? ` · ${pct}% of estimate` : ''}`;
 }
@@ -7296,7 +7300,7 @@ function PaymentScheduleTable({ deal, isMobile, onRowSaved, onRoomAdded, onRowDe
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                       <span style={{ display: 'flex', flexDirection: 'column' }}>
                         <span style={{ fontSize: '13px', fontWeight: '700', color: '#111827' }}>{FORECAST_STAGE_LABELS[s.stage] ?? s.stage}</span>
-                        {stageEstimateHint(s) && <span style={{ fontSize: '10.5px', color: '#6b7280' }}>{stageEstimateHint(s)}</span>}
+                        {stageEstimateHint(s, rows) && <span style={{ fontSize: '10.5px', color: '#6b7280' }}>{stageEstimateHint(s, rows)}</span>}
                         <DueBasisCaption stage={s} />
                       </span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -7364,7 +7368,7 @@ function PaymentScheduleTable({ deal, isMobile, onRowSaved, onRoomAdded, onRowDe
                 <Fragment key={s.id}>
                   <span style={{ display: 'flex', flexDirection: 'column' }}>
                     <span style={{ fontSize: '13px', fontWeight: '600', color: '#111827' }}>{FORECAST_STAGE_LABELS[s.stage] ?? s.stage}</span>
-                    {stageEstimateHint(s) && <span style={{ fontSize: '10.5px', color: '#6b7280' }}>{stageEstimateHint(s)}</span>}
+                    {stageEstimateHint(s, rows) && <span style={{ fontSize: '10.5px', color: '#6b7280' }}>{stageEstimateHint(s, rows)}</span>}
                         <DueBasisCaption stage={s} />
                   </span>
                   <StageAmountInput value={s.amount} onSave={(v) => saveField(s.id, { amount: v })} locked={!!s.qb_invoice_id} />

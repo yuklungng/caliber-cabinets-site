@@ -54,7 +54,8 @@ export function computeActionItems(deals, now = new Date()) {
       const overdue = !!deadline && (stage.stage === 'production_payment' ? daysTo(deadline) <= 0 : daysTo(deadline) < 0);
 
       // One QuickBooks invoice shared by all three stages: its date says nothing about this stage.
-      const sharedInvoice = !!stage.qb_invoice_id && !stage.qb_estimate_id;
+      const sharedInvoice = !!stage.qb_invoice_id && (!stage.qb_estimate_id
+        || deal.stages.some((s) => s !== stage && s.qb_invoice_id === stage.qb_invoice_id));
       const ownInvoiceDate = !sharedInvoice || isDeposit ? invoicedOn : null;
       const derived = isFinal ? (completion ?? install) : isDeposit ? null : addDays(delivery, -21);
       const remindOn = ownInvoiceDate ? addDays(ownInvoiceDate, FOLLOW_UP_DAYS) : (parseLocalDate(stage.est_date) ?? derived ?? deadline);

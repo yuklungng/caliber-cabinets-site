@@ -140,6 +140,55 @@ function buildScheduleActivityNote(oldRow, newRow) {
  */
 const STAGE_PAID_TOLERANCE = 1;
 
+/**
+ * Spread the payments on ONE invoice over its stages, in stage order.
+ * `payments` must be oldest first. Returns { paidDates, paidAmounts } per stage.
+ */
+function allocatePayments(newAmounts, payments) {
+  // Waterfall: cumulative payments against each stage's running threshold —
+  // this decides paid_date (the stage is only "Paid" once fully covered).
+  let cumulativeThreshold = 0;
+  const paidDates = newAmounts.map((amt) => {
+    cumulativeThreshold += amt;
+    let running = 0;
+    for (const p of payments) {
+      running += p.amount;
+      // $1 tolerance: stage amounts are rounded splits of the invoice, so a customer who pays exactly
+      // what was billed for a stage can land a few cents under the portal's threshold.
+      if (running >= cumulativeThreshold - STAGE_PAID_TOLERANCE) return p.date;
+    }
+    return null;
+  });
+
+  // Separately, allocate the REAL total received across stages in the same
+  // nominal-amount order to get qb_paid_amount per stage — how much of THIS
+  // stage's nominal amount has actually been collected. This agrees with
+  // paid_date when payments land stage-by-stage, but diverges on an
+  // overpayment: e.g. a deposit payment bigger than the deposit's nominal
+  // amount. Without this, that overpayment was invisible (not credited
+  // anywhere) until the NEXT stage's full threshold was ALSO crossed —
+  // understating "Received" and overstating the forecast in the meantime.
+  const totalReceived = payments.reduce((sum, p) => sum + p.amount, 0);
+  let remainingReceived = totalReceived;
+  const paidAmounts = newAmounts.map((amt) => {
+    const covered = Math.max(0, Math.min(amt, remainingReceived));
+    remainingReceived -= covered;
+    return Math.round(covered * 100) / 100;
+  });
+  return { paidDates, paidAmounts };
+}
+
+/** `total` split by the stages' percentages; the last stage absorbs the rounding so it sums exactly. */
+function splitByPct(total, stages, pctByStage) {
+  const amounts = stages.map((stage) => Math.round(total * (Number(pctByStage[stage]) || 0)) / 100);
+  const others = amounts.slice(0, -1).reduce((sum, a) => sum + a, 0);
+  amounts[amounts.length - 1] = Math.round((total - others) * 100) / 100;
+  return amounts;
+}
+
+// Change orders and upgrades are billed 100% at once, so their single invoice stays one payment.
+const isChangeOrder = (room) => /change\s*order|upgrade/i.test(room ?? '');
+
 async function syncRoomGroupFromQbo(supabase, { hubspot_deal_id, room, qb_invoice_id }, ctx = null) {
   const invoice = await qbGetInvoice(qb_invoice_id);
   if (!invoice) throw new Error('QuickBooks invoice not found — it may have been deleted.');
@@ -208,36 +257,7 @@ async function syncRoomGroupFromQbo(supabase, { hubspot_deal_id, room, qb_invoic
   const roundedSum = newAmounts.slice(0, -1).reduce((sum, a) => sum + a, 0);
   newAmounts[newAmounts.length - 1] = Math.round((qbTotal - roundedSum) * 100) / 100;
 
-  // Waterfall: cumulative payments against each stage's running threshold —
-  // this decides paid_date (the stage is only "Paid" once fully covered).
-  let cumulativeThreshold = 0;
-  const paidDates = newAmounts.map((amt) => {
-    cumulativeThreshold += amt;
-    let running = 0;
-    for (const p of payments) {
-      running += p.amount;
-      // $1 tolerance: stage amounts are rounded splits of the invoice, so a customer who pays exactly
-      // what was billed for a stage can land a few cents under the portal's threshold.
-      if (running >= cumulativeThreshold - STAGE_PAID_TOLERANCE) return p.date;
-    }
-    return null;
-  });
-
-  // Separately, allocate the REAL total received across stages in the same
-  // nominal-amount order to get qb_paid_amount per stage — how much of THIS
-  // stage's nominal amount has actually been collected. This agrees with
-  // paid_date when payments land stage-by-stage, but diverges on an
-  // overpayment: e.g. a deposit payment bigger than the deposit's nominal
-  // amount. Without this, that overpayment was invisible (not credited
-  // anywhere) until the NEXT stage's full threshold was ALSO crossed —
-  // understating "Received" and overstating the forecast in the meantime.
-  const totalReceived = payments.reduce((sum, p) => sum + p.amount, 0);
-  let remainingReceived = totalReceived;
-  const paidAmounts = newAmounts.map((amt) => {
-    const covered = Math.max(0, Math.min(amt, remainingReceived));
-    remainingReceived -= covered;
-    return Math.round(covered * 100) / 100;
-  });
+  const { paidDates, paidAmounts } = allocatePayments(newAmounts, payments);
 
   const invoiceDate = invoice.TxnDate ?? null;
   const syncedAt = new Date().toISOString();
@@ -272,6 +292,9 @@ async function syncRoomGroupFromQbo(supabase, { hubspot_deal_id, room, qb_invoic
  * each invoiced stage takes its own amount, date, balance and payments from
  * its own invoice. Stages with no invoice yet keep a PLANNED amount: what is
  * left of the contract total, split by the default stage percentages.
+ *
+ * Exception: a job billed on one invoice for the full amount is split across
+ * all stages, like a section linked to a single invoice.
  *
  * Contract total = the lead's Quote Amount when this is the deal's only
  * split, otherwise the estimate's own total. The estimate total is stored so
@@ -371,6 +394,34 @@ async function syncRoomGroupFromEstimate(supabase, { hubspot_deal_id, room, qb_e
     }))
     .filter((p) => p.amount > 0)
     .sort((a, b) => new Date(a.date) - new Date(b.date));
+
+  // One invoice for the whole job (not one per stage): split it over the stages and let its payments fill
+  // them in order. Otherwise the full amount lands on the deposit, which then looks unpaid until 100% is in.
+  if (invoices.length === 1 && rows.length > 1 && !isChangeOrder(room)
+    && Number(invoices[0].TotalAmt) >= contractTotal * 0.99) {
+    const inv = invoices[0];
+    const total = Number(inv.TotalAmt);
+    if (total - contractTotal > 0.01) warnings.push(`Invoice #${inv.DocNumber ?? inv.Id} (${money(total)}) is more than the contract total (${money(contractTotal)}).`);
+    const amounts = splitByPct(total, rows.map((r) => r.stage), pctByStage);
+    const { paidDates, paidAmounts } = allocatePayments(amounts, appliedTo(inv.Id));
+    const saved = await Promise.all(rows.map((r, i) => supabase.from('payment_schedule').update({
+      amount: amounts[i],
+      invoice_date: inv.TxnDate ?? null,
+      paid_date: paidDates[i],
+      qb_paid_amount: paidAmounts[i],
+      qb_invoice_id: inv.Id,
+      qb_invoice_number: inv.DocNumber ?? null,
+      qb_total: total,
+      qb_balance: Number(inv.Balance) || 0,
+      qb_estimate_id: estimate.Id,
+      qb_estimate_number: estimate.DocNumber ?? null,
+      qb_estimate_total: estimateTotal,
+      qb_synced_at: new Date().toISOString(),
+    }).eq('id', r.id).select().single()));
+    const saveErr = saved.find((r) => r.error);
+    if (saveErr) throw saveErr.error;
+    return { rows: saved.map((r) => r.data), warnings, invoiceNumbers: [inv.DocNumber ?? inv.Id] };
+  }
 
   const invoicedFor = rows.map((_, i) => invoices[i] ?? null);
   const invoicedSum = invoicedFor.reduce((sum, inv) => sum + (inv ? Number(inv.TotalAmt) : 0), 0);

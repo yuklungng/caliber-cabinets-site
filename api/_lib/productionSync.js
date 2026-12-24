@@ -85,7 +85,12 @@ export function buildRecords(sheetKey, rows) {
     const name = cells[NAME_COL] ?? '';
     const { number, all } = parseJobNumbers(name);
     const onlyName = nonDefault.length === 1 && nonDefault[0][0] === NAME_COL;
-    if (!number && onlyName) { stats.sections++; section = name.trim(); continue; }
+    // An empty "#   -   (   )" line kept ready for the next job.
+    if (onlyName && !/[a-z0-9]/i.test(name)) { stats.blank++; continue; }
+    // A name alone is a heading ("YEAR 2025"), except on the production tab when it is written the way jobs are, with a #
+    // or a room in brackets: that is a job with no invoice number yet and nothing ticked.
+    const unnumberedJob = sheetKey === 'production_status' && /[#(]/.test(name);
+    if (!number && onlyName && !unnumberedJob) { stats.sections++; section = name.trim(); continue; }
 
     const details = cfg.details ? norm(cells[cfg.details]) : '';
     const extra = cfg.extra.map((k) => norm(cells[k])).join('|');

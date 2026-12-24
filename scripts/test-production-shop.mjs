@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { SHOP_ONLY_STEPS as API_STEPS, buildJobList, mergeStepTicks, shapeForShop } from '../api/_lib/productionJobs.js';
 import { SHOP_ONLY_STEPS, STATIONS, activeJobs, applyTick, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, nextVisit, stationCounts, stepBlocked, stuckDays, trafficJam } from '../src/components/production/shopStages.js';
+import { buildRecords } from '../api/_lib/productionSync.js';
+import { productionJobFrom } from '../api/_lib/productionNormalize.js';
 import { shopMayCall } from '../api/_lib/auth.js';
 
 let failed = 0;
@@ -286,6 +288,25 @@ check('a forgotten step filled in after later ones can be taken back; an older o
 check('a job moved on the sheet since the last tick here is not called stuck', () => {
   const job = { ...live(on('Paperwork In Shop', 'Body Cut', 'Edge banded')), stepTicks: { 'Body Cut': { at: '2026-12-01T12:00:00Z', done: true } } };
   assert.equal(stuckDays(job, new Date('2026-12-24T12:00:00Z')), null);
+});
+
+check('the sheet\'s "JOBS IN THE SHOP" heading decides which jobs are on the board', () => {
+  const row = (n, name, extra = {}) => ({ id: n, source_row_id: `r${n}`, job_ref: extra.temp ? `T${n}` : `#${n}`, ref_is_temp: Boolean(extra.temp), job_name: name, steps: steps(1), ...extra.job });
+  const jobs = [row(1, 'finished'), row(2, 'finished, ticked here lately'), row(3, 'JOBS IN THE SHOP', { temp: true, job: { steps: steps(0) } }), row(4, 'no date yet')];
+  const list = buildJobList({ jobs, hardware: [], installs: [{ job_ref: '#1', install_on: '2026-11-20' }, { job_ref: '#2', install_on: '2026-12-22' }], ticks: [{ job_row_id: 'r2', step: 'Installed', done: true, ticked_at: '2026-12-22T10:00:00Z' }], rowNumbers: new Map(jobs.map((j) => [j.source_row_id, j.id])) });
+  assert.deepEqual(list.map((j) => j.inShop), [false, false, true]);
+  assert.deepEqual(activeJobs(list, '2026-12-24').map((j) => j.id), [2, 4]);
+});
+
+check('a job typed without a number or a tick is still a job, and finds its schedule row by name', () => {
+  const names = ['# 10 - Aaa ( Bath )', 'JOBS IN THE SHOP', '#     -  Bbb ( Kitchen )', '#     -     (    )', 'Ccc ( Kitchen )'];
+  const { records } = buildRecords('production_status', [['Job Name', 'Paperwork In Shop'], ...names.map((n) => [n, 'FALSE'])]);
+  const jobs = records.map((r) => ({ id: r.rowNumber, ...productionJobFrom({ row_id: r.rowId, raw: r.raw }) }));
+  const installs = [{ job_ref: 'T27-CCC-KITCHEN', install_on: '2027-01-19', completed: false }, { job_ref: 'T19-BBB-KITCHEN', install_on: '2019-01-19', completed: true }];
+  const list = buildJobList({ jobs, installs, hardware: [], rowNumbers: new Map(records.map((r) => [r.rowId, r.rowNumber])) });
+  const shop = activeJobs(list, '2026-12-24');
+  assert.deepEqual(shop.map((j) => j.name), ['#     -  Bbb ( Kitchen )', 'Ccc ( Kitchen )']);
+  assert.deepEqual(shop.map((j) => j.installs.length), [0, 1]);
 });
 
 if (failed) { console.log(`${failed} failed`); process.exit(1); }

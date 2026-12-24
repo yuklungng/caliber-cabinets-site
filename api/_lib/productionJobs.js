@@ -132,8 +132,26 @@ export function buildJobList({ jobs, installs, hardware, rowNumbers = new Map(),
   }
   const inst0 = byRef(installs);
   const hw0 = byRef(hardware);
+  // The office keeps finished jobs above the "JOBS IN THE SHOP" heading and the work in hand below it.
+  const HEADING = /^\W*jobs in (the )?shop\W*$/i;
+  const heading = jobs.find((j) => j.ref_is_temp && HEADING.test(j.job_name ?? ''));
+  const shopFrom = heading ? rowNumbers.get(heading.source_row_id) ?? null : null;
+  // The heading reaches here as a row when anything on it is ticked, otherwise as the section of the rows below it.
+  const bySection = shopFrom === null && jobs.some((j) => HEADING.test(j.section ?? ''));
+  const inShop = (j) => (shopFrom !== null ? (rowNumbers.has(j.source_row_id) ? rowNumbers.get(j.source_row_id) > shopFrom : null)
+    : bySection ? HEADING.test(j.section ?? '') : null);
+  // A job with no number is T + year + name on each sheet, and the year can differ (its install may be next year). A job in
+  // the shop takes the open schedule rows of the same name when only one such name is there.
+  const nameKey = (ref) => String(ref).replace(/^T..-/, '');
+  const known = new Set(jobs.map((j) => j.job_ref));
+  const moved = new Map();
+  for (const j of jobs.filter((x) => x.ref_is_temp && inShop(x) && !HEADING.test(x.job_name ?? ''))) {
+    const refs = [...new Set(installs.filter((e) => !e.completed && /^T..-/.test(e.job_ref) && nameKey(e.job_ref) === nameKey(j.job_ref) && !known.has(e.job_ref)).map((e) => e.job_ref))];
+    if (refs.length === 1 && nameKey(j.job_ref) !== 'UNKNOWN') moved.set(refs[0], j.job_ref);
+  }
+  installs = applyAliases(installs, moved);
   // A sheet heading such as "JOBS IN THE SHOP" is read as a job: no invoice number, nothing ticked, nothing filled in.
-  jobs = jobs.filter((j) => !(j.ref_is_temp
+  jobs = jobs.filter((j) => j !== heading && !(j.ref_is_temp && !(inShop(j) && /[#(]/.test(j.job_name ?? ''))
     && !Object.values(j.steps ?? {}).some((v) => v === true)
     && !inst0.has(j.job_ref) && !hw0.has(j.job_ref)
     && !j.paint_color && !j.pvc_tape_color && !j.priority
@@ -154,6 +172,8 @@ export function buildJobList({ jobs, installs, hardware, rowNumbers = new Map(),
       name: j.job_name,
       section: j.section,
       rowNumber: rowNumbers.get(j.source_row_id) ?? null,
+      // true below the heading, false above it, null when the sheet has no such heading.
+      inShop: inShop(j),
       priority: j.priority,
       stepsDone: entries.filter(([, v]) => v === true).length,
       stepsTotal: entries.length,

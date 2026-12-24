@@ -63,6 +63,8 @@ export const STATIONS = [
 
 const norm = (s) => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
 
+const OVERDUE_DAYS = 14;
+
 /** Days between two ISO dates (b - a). */
 const daysBetween = (a, b) => {
   const ms = (iso) => { const [y, m, d] = iso.split('-').map(Number); return Date.UTC(y, m - 1, d); };
@@ -187,13 +189,19 @@ function jobDates(job) {
 }
 
 /**
- * Jobs still in the shop: not installed and completed, and with some date within `recentDays` before today or any
- * date after it. Old rows the sheet never closed out (no date in months) are left off the shop floor.
+ * Jobs still in the shop, never one that is installed and completed. The sheet says which: a job below its "JOBS IN THE
+ * SHOP" heading (inShop true) counts, with or without a date; one above it (the office calls it finished)
+ * only while it was ticked here in the last two weeks. On a sheet without the heading (inShop null), a job counts with any
+ * date within `recentDays` before today or after it, so old rows never closed out are left off.
  */
 export function activeJobs(jobs, today, recentDays = 120) {
   return (jobs ?? []).filter((j) => {
     const { current } = jobStations(j);
     if (current === null) return false;
+    if (j.inShop === true) return true;
+    if (j.inShop === false) {
+      return Object.values(j.stepTicks ?? {}).some((t) => t?.at && daysBetween(t.at.slice(0, 10), today) <= OVERDUE_DAYS);
+    }
     return jobDates(j).some((d) => daysBetween(d, today) <= recentDays);
   });
 }
@@ -214,8 +222,6 @@ export function stationCounts(jobs) {
   }
   return c;
 }
-
-const OVERDUE_DAYS = 14;
 
 /**
  * The job's next delivery or install that is not completed: { kind, on, text } or null. With `today`, rows dated more

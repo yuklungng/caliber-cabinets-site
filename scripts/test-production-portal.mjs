@@ -296,6 +296,11 @@ await check('the punch list sheet comes over once, counted first, and nothing is
   assert.deepEqual([p.on, p.time, p.who, p.partsReady, p.confirmed, p.text, p.unread], ['2027-01-12', '9 am', 'Pat', true, true, 'Missing pull', ['Leftover']]);
   assert.equal(punchFrom(raw(2, { ...cells, 'Part Status': 'Not Ready' })).partsReady, false);
   assert.equal(punchFrom(raw(3, { ...cells, Completed: 'TRUE' })), null);
+  // The headings the real sheet uses.
+  const real = { 'Job Name': 'Sample ', Date: '1/7/27', Status: 'Confirmed', Address: '1 Test St\nSampletown', Personnel: 'Pat', 'Job Details': 'Hang door', 'Arrival Time': '1:30PM', 'Parts Status': 'Not Ready', 'Number To Call Night Before Appointment': '555-010-0199' };
+  const q = punchFrom(raw(4, real));
+  assert.deepEqual([q.label, q.on, q.time, q.who, q.phone, q.confirmed, q.partsReady, q.text, q.unread], ['Sample, 1 Test St Sampletown', '2027-01-07', '1:30PM', 'Pat', '555-010-0199', true, false, 'Hang door', []]);
+  assert.equal(punchFrom(raw(5, { ...real, Status: 'not Confirmed' })).confirmed, false);
   const db = fresh({ dev_production_jobs: [row(1)], dev_sheet_rows_raw: [raw(1, cells, { job_number: '1' }), raw(2, { 'Job Name': 'Old one' }), raw(3, { ...cells, Completed: 'TRUE' })] });
   const dry = await call(db, 'punch-import');
   assert.deepEqual([dry.body.onSheet, dry.body.tickedOff, dry.body.toAdd, dry.body.withJob, dry.body.columnsNotRead], [3, 1, 2, 1, ['Leftover']]);

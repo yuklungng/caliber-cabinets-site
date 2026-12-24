@@ -300,7 +300,9 @@ export function punchFrom(rawRow) {
   const time = take(/time|arriv/i, (v) => !parseSheetDate(v).on);
   const who = take(/personnel|assigned|installer|who/i);
   const phone = take(/phone|number|contact/i, (v) => /\d{3}.*\d{4}/.test(v));
-  const confirmed = take(/confirm/i) ?? '';
+  // Its own column, or a status column that says "Confirmed" / "Not Confirmed".
+  const confirmed = take(/confirm/i) ?? take(/status/i, (v) => /confirm/i.test(v)) ?? '';
+  const address = take(/address/i)?.replace(/\s+/g, ' ') ?? null;
   const status = take(/part|status/i, (v) => /ready|order/i.test(v) && v.length < 40) ?? '';
   const what = [];
   for (const [k, v] of cells) if (!used.has(k) && /detail|descri|item|note|comment|missing|punch|reason/i.test(k) && !/^true$/i.test(v)) { what.push(String(v).replace(/\s+/g, ' ').trim()); used.add(k); }
@@ -308,10 +310,10 @@ export function punchFrom(rawRow) {
   const cut = (s, n) => (s ? s.slice(0, n) : null);
   return {
     visitId: stableId(`punch-visit|${rawRow.row_id}`), itemId: stableId(`punch-item|${rawRow.row_id}`),
-    number: rawRow.raw.job_number ? String(rawRow.raw.job_number) : null, label: cut(label, 200) || 'No name on the sheet',
+    number: rawRow.raw.job_number ? String(rawRow.raw.job_number) : null, label: cut([label || 'No name on the sheet', address].filter(Boolean).join(', '), 200),
     on: on.on, time: cut(time, 60), who: cut(who, 120), phone: cut(phone, 60),
     confirmed: /^(true|yes|confirmed)/i.test(confirmed), partsReady: /ready/i.test(status) && !/not\s+ready/i.test(status),
-    text: cut(what.join('. ') || (status && !/ready/i.test(status) ? status : ''), 300) || 'See the punch list sheet',
+    text: cut(what.join('. ') || (status && !/ready/i.test(status) ? status : ''), 300) || 'What to do was not written down',
     unread: cells.map(([k]) => k).filter((k) => !used.has(k)),
   };
 }

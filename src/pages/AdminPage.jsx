@@ -7,7 +7,7 @@ import { WinLossInsights } from '../components/WinLossInsights.jsx';
 import { VersionTag } from '../components/VersionTag.jsx';
 import { uploadFiles } from '../lib/uploadFiles.js';
 import { FAQ_CATEGORIES, DEFAULT_FAQ_CATEGORY, sortFaqs } from '../lib/faqCategories.js';
-import { dealInvoiceNumbers, PERIOD_OPTIONS, periodRange, loadPeriodChoice, savePeriodChoice, formatRangeLabel, inRange, periodTotals, openReceivables, buildJobs, backlogTiles, TARGET_JOB_SIZE, todayPacific, daysBetween, customerIndex, agingBuckets, AGING_BUCKETS, priceHoldReminders, reconcile } from '../lib/financeLedger.js';
+import { dealInvoiceNumbers, PERIOD_OPTIONS, periodRange, loadPeriodChoice, savePeriodChoice, formatRangeLabel, inRange, periodTotals, monthlyCashInflow, openReceivables, buildJobs, backlogTiles, TARGET_JOB_SIZE, todayPacific, daysBetween, customerIndex, agingBuckets, AGING_BUCKETS, priceHoldReminders, reconcile } from '../lib/financeLedger.js';
 import { confirmationFor } from '../../api/_lib/amount-choice.js';
 import { computeActionItems, compareByMilestone, roomDates } from '../lib/actionItems.js';
 
@@ -4063,13 +4063,12 @@ function MonthlyLineChart({ data, lines, height = 120, formatTip }) {
 }
 
 // ─── Cashflow Forecast ────────────────────────────────────────────────────────
-// Won deals only in the cash timeline (no speculative projection from pipeline dates).
+// Cash timeline: money received comes from every QuickBooks payment; money expected comes from won deals only
+// (no speculative projection from pipeline dates). See monthlyCashInflow in src/lib/financeLedger.js.
 // Pipeline deals appear in the weighted table — probability × quote amount — but
 // are not placed in any calendar month.
 //
-// The cash timeline is built from each deal's real 3-stage payment schedule
-// (Financial Management), not a hardcoded split — a stage lands in the month of
-// its paid_date if it's been paid, otherwise its est_date (still forecasted).
+// Expected money uses each deal's real 3-stage payment schedule (Financial Management), by est_date.
 const FORECAST_STAGE_LABELS = {
   initial_deposit: 'Initial Deposit',
   production_payment: 'Production Payment',
@@ -4082,8 +4081,8 @@ const PAYMENT_STAGE_ORDER = Object.keys(FORECAST_STAGE_LABELS); // mirrors STAGE
 // the bookkeeper, actually lives — she has no access to Performance).
 function CashInflowChart({
   deals,
-  title = 'Cash Inflow · Won Deals',
-  subtitle = 'Initial Deposit · Production Payment · Final Payment — per deal\'s own schedule',
+  ledger, // QuickBooks mirror; without it, received falls back to the won deals' own paid stages
+  title = 'Cash Inflow',
 }) {
   const [cashTip, setCashTip] = useState(null);
   const wonDeals = deals ?? [];
@@ -4092,7 +4091,7 @@ function CashInflowChart({
   today.setHours(0, 0, 0, 0);
 
   // Build month buckets: 3 months back + current + 5 ahead = 9 total.
-  // Every stage lands in a bucket by year+month only — the axis (and every
+  // Everything lands in a bucket by year+month only — the axis (and every
   // past/future comparison below) treats each bucket as spanning the whole
   // month, 1st through last day, never a specific date. Labels are built from
   // a fixed month-abbreviation table rather than toLocaleDateString so the
@@ -4109,72 +4108,19 @@ function CashInflowChart({
       label: `${MONTH_ABBR[d.getMonth()]} '${String(d.getFullYear()).slice(-2)}`,
       year: d.getFullYear(),
       month: d.getMonth(),
-      received: 0,   // stages already paid
-      expected: 0,   // stages scheduled (est. date) but not yet paid
-      items: [],     // per-stage detail for the hover tooltip
     });
   }
-  const bucketMap = Object.fromEntries(monthBuckets.map((b) => [b.key, b]));
-
-  // Parse a plain "YYYY-MM-DD" as a local calendar date, not UTC midnight —
-  // otherwise it can land in the wrong month in US timezones.
-  function parseLocalDate(dateStr) {
-    const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
-    if (!y) return null;
-    return new Date(y, m - 1, d);
+  const { months, fromQuickBooks } = monthlyCashInflow(ledger, wonDeals);
+  for (const b of monthBuckets) {
+    const m = months.get(b.key);
+    b.received = Math.max(0, m?.received ?? 0);
+    b.expected = m?.expected ?? 0;
+    b.receivedItems = m?.receivedItems ?? [];
+    b.expectedItems = m?.expectedItems ?? [];
   }
-
-  function addToBucket(dateObj, field, amount, item) {
-    const key = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}`;
-    if (!bucketMap[key]) return;
-    bucketMap[key][field] += amount;
-    if (item) bucketMap[key].items.push(item);
-  }
-
-  for (const deal of wonDeals) {
-    for (const stage of deal.stages ?? []) {
-      const label = FORECAST_STAGE_LABELS[stage.stage] ?? stage.stage;
-
-      if (stage.paid_date) {
-        // Common case: fully covered — the whole nominal amount lands on
-        // the date its threshold was crossed.
-        const dateObj = parseLocalDate(stage.paid_date);
-        if (dateObj) {
-          addToBucket(dateObj, 'received', stage.amount, {
-            label, dealName: deal.name, amount: stage.amount, status: 'Paid',
-          });
-        }
-        continue;
-      }
-
-      // Not fully covered — but an overpayment on an earlier stage can still
-      // have partially credited this one (qb_paid_amount) before ITS OWN
-      // threshold was crossed. Split the bar: the partial credit counts as
-      // received now (dated to the last sync, our best available date for
-      // when that money showed up), and only the true remaining amount is
-      // still forecasted at est_date — otherwise this bar would double-count
-      // dollars already collected.
-      const partial = stage.qb_paid_amount > 0 ? stage.qb_paid_amount : 0;
-      if (partial > 0 && stage.qb_synced_at) {
-        const paidDateObj = parseLocalDate(stage.qb_synced_at);
-        if (paidDateObj) {
-          addToBucket(paidDateObj, 'received', partial, {
-            label, dealName: deal.name, amount: partial, status: 'Partially Paid',
-          });
-        }
-      }
-      const remaining = Math.max(0, stage.amount - partial);
-      if (remaining > 0 && stage.est_date) {
-        const dateObj = parseLocalDate(stage.est_date);
-        if (dateObj) {
-          addToBucket(dateObj, 'expected', remaining, {
-            label, dealName: deal.name, amount: remaining,
-            status: stage.invoice_date ? 'Invoiced' : 'Estimated',
-          });
-        }
-      }
-    }
-  }
+  const subtitle = fromQuickBooks
+    ? 'Received: all QuickBooks payments, less refunds · Expected: unpaid stages of won deals'
+    : 'QuickBooks data not loaded: won deals only';
 
   const maxBarAmt = Math.max(...monthBuckets.map((b) => b.received + b.expected), 1);
   const fmtCurrency = (n) => n >= 1000
@@ -4190,7 +4136,7 @@ function CashInflowChart({
         {subtitle && <span style={{ fontSize: '11px', color: '#9ca3af' }}>{subtitle}</span>}
         <div style={{ flex: 1, height: '1px', background: '#f3e8d0' }} />
       </div>
-      {wonDeals.length === 0 ? (
+      {wonDeals.length === 0 && !fromQuickBooks ? (
         <p style={{ margin: 0, fontSize: '13px', color: '#9ca3af' }}>No won deals with a payment schedule yet.</p>
       ) : (
         <div style={{ display: 'flex', alignItems: 'flex-end', gap: '6px', height: '140px' }}>
@@ -4200,15 +4146,17 @@ function CashInflowChart({
             const recH    = total > 0 ? Math.round((b.received / total) * barH) : 0;
             const expH    = barH - recH;
             const isCur   = b.key === currentMonthKey;
-            const isPast  = new Date(b.year, b.month + 1, 0) < today;
-            const itemsText = b.items
-              .slice(0, 6)
-              .map((it) => `${it.label} (${it.dealName}): ${fmtFull(it.amount)} — ${it.status}`)
-              .join('\n') + (b.items.length > 6 ? `\n+${b.items.length - 6} more` : '');
+            const list = (items, text) => items.slice(0, 6).map(text).join('\n') + (items.length > 6 ? `\n+${items.length - 6} more` : '');
+            const stageOf = (it) => (it.stage ? ` · ${FORECAST_STAGE_LABELS[it.stage] ?? it.stage}` : '');
+            const tipText = [
+              `${b.label}\nTotal: ${fmtFull(total)}`,
+              b.received > 0 && `Received: ${fmtFull(b.received)}\n${list(b.receivedItems, (it) => `${it.name}${stageOf(it)}: ${it.amount < 0 ? `-${fmtFull(-it.amount)} (refund)` : fmtFull(it.amount)}`)}`,
+              b.expected > 0 && `Expected: ${fmtFull(b.expected)}\n${list(b.expectedItems, (it) => `${it.name}${stageOf(it)}: ${fmtFull(it.amount)}${it.late ? ' (late)' : ''}`)}`,
+            ].filter(Boolean).join('\n\n');
             return (
               <div
                 key={b.key}
-                onMouseEnter={(e) => total > 0 && setCashTip({ x: e.clientX, y: e.clientY, content: `${b.label}\nTotal: ${fmtFull(total)}${b.received > 0 ? `\nReceived: ${fmtFull(b.received)}` : ''}${b.expected > 0 ? `\nExpected: ${fmtFull(b.expected)}` : ''}${itemsText ? `\n\n${itemsText}` : ''}` })}
+                onMouseEnter={(e) => total > 0 && setCashTip({ x: e.clientX, y: e.clientY, content: tipText })}
                 onMouseMove={(e) => setCashTip((t) => t ? { ...t, x: e.clientX, y: e.clientY } : t)}
                 onMouseLeave={() => setCashTip(null)}
                 style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', cursor: total > 0 ? 'crosshair' : 'default' }}
@@ -4222,10 +4170,10 @@ function CashInflowChart({
                   {total > 0 && (
                     <div style={{ width: '100%', display: 'flex', flexDirection: 'column', borderRadius: '3px 3px 0 0', overflow: 'hidden' }}>
                       {expH > 0 && (
-                        <div style={{ height: `${expH}px`, background: isPast ? '#d1d5db' : '#d97706', opacity: isCur ? 1 : isPast ? 0.5 : 0.7 }} />
+                        <div style={{ height: `${expH}px`, background: '#d97706', opacity: isCur ? 1 : 0.7 }} />
                       )}
                       {recH > 0 && (
-                        <div style={{ height: `${recH}px`, background: isPast ? '#9ca3af' : '#15803d', opacity: isCur ? 1 : isPast ? 0.5 : 0.8 }} />
+                        <div style={{ height: `${recH}px`, background: '#15803d', opacity: isCur ? 1 : 0.7 }} />
                       )}
                     </div>
                   )}
@@ -4241,13 +4189,13 @@ function CashInflowChart({
           })}
         </div>
       )}
-      {wonDeals.length > 0 && (
+      {(wonDeals.length > 0 || fromQuickBooks) && (
         <div style={{ display: 'flex', gap: '16px', marginTop: '10px' }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '11px', color: '#6b7280' }}>
             <span style={{ width: '10px', height: '10px', borderRadius: '2px', background: '#15803d', display: 'inline-block' }} />Received
           </span>
           <span style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '11px', color: '#6b7280' }}>
-            <span style={{ width: '10px', height: '10px', borderRadius: '2px', background: '#d97706', display: 'inline-block' }} />Expected (est. date)
+            <span style={{ width: '10px', height: '10px', borderRadius: '2px', background: '#d97706', display: 'inline-block' }} />Expected (est. date; late amounts in this month)
           </span>
         </div>
       )}
@@ -4256,7 +4204,7 @@ function CashInflowChart({
   );
 }
 
-function CashflowForecastSection({ leads, stageProbabilities, financialDeals }) {
+function CashflowForecastSection({ leads, stageProbabilities, financialDeals, ledger }) {
   const wonDeals = financialDeals ?? [];
 
   // ── Weighted pipeline table (active pipeline deals with quote amounts) ──────
@@ -4313,7 +4261,7 @@ function CashflowForecastSection({ leads, stageProbabilities, financialDeals }) 
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
 
-        <CashInflowChart deals={wonDeals} />
+        <CashInflowChart deals={wonDeals} ledger={ledger} />
 
         {/* ── Weighted pipeline table ── */}
         <div style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '16px 20px' }}>
@@ -4367,6 +4315,12 @@ function PerformanceView() {
   const [analytics, setAnalytics] = useState(null);
   const [stageProbabilities, setStageProbabilities] = useState(null);
   const [financialDeals, setFinancialDeals] = useState([]);
+  const [ledger, setLedger] = useState(null);
+
+  // QuickBooks payments for the cash inflow chart. Loaded on its own so the page doesn't wait for it.
+  useEffect(() => {
+    apiCall('/api/admin-cashflow?action=ledger').then((r) => (r.ok ? r.json() : null)).then((d) => { if (d?.payments) setLedger(d); }).catch(() => {});
+  }, []);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
@@ -4638,7 +4592,7 @@ function PerformanceView() {
 
       {/* ── Cashflow Forecast ── */}
       {!isLoading && (
-        <CashflowForecastSection leads={leads} stageProbabilities={stageProbabilities ?? {}} financialDeals={financialDeals} />
+        <CashflowForecastSection leads={leads} stageProbabilities={stageProbabilities ?? {}} financialDeals={financialDeals} ledger={ledger} />
       )}
 
       {/* ── Pipeline Health ───────────────────────────────────────────────────── */}
@@ -8253,7 +8207,7 @@ function FinancialView({ isSuperAdmin = false, canEditMilestones = false }) {
 
       {deals.length > 0 && (
         <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '12px', marginBottom: '24px' }}>
-          <CashInflowChart deals={deals} />
+          <CashInflowChart deals={deals} ledger={ledger} />
           <ActionItemsList deals={deals} onSelectDeal={handleSelectDeal} />
         </div>
       )}

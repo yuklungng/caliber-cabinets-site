@@ -101,6 +101,44 @@ export function periodTotals(ledger, range) {
   };
 }
 
+/**
+ * Money in per month ("YYYY-MM"), for the Cash Inflow chart.
+ * received: every QuickBooks customer payment by payment date, less refunds, so a month matches the
+ *   Collected tile. Not limited to won deals in the portal. Without QuickBooks: the portal's own paid stages.
+ * expected: what won deals still owe, by Est. Date. A date already past can't bring money into a past month,
+ *   so it counts in the current month, marked late.
+ */
+export function monthlyCashInflow(ledger, deals, today = todayPacific()) {
+  const months = new Map();
+  const add = (date, field, item) => {
+    const key = String(date ?? '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(key)) return;
+    if (!months.has(key)) months.set(key, { received: 0, expected: 0, receivedItems: [], expectedItems: [] });
+    const m = months.get(key);
+    m[field] = round2(m[field] + item.amount);
+    m[`${field}Items`].push(item);
+  };
+  const fromQuickBooks = !!ledger?.payments;
+  if (fromQuickBooks) {
+    for (const p of ledger.payments) if (p.total) add(p.txnDate, 'received', { name: p.customerName ?? 'Unknown customer', amount: Number(p.total) });
+    for (const r of ledger.refunds ?? []) if (r.total) add(r.txnDate, 'received', { name: r.customerName ?? 'Unknown customer', amount: -Number(r.total), refund: true });
+  }
+  const thisMonth = today.slice(0, 7);
+  for (const deal of deals ?? []) {
+    for (const s of deal.stages ?? []) {
+      const amount = Number(s.amount) || 0;
+      const paid = s.paid_date ? amount : Math.max(0, Number(s.qb_paid_amount) || 0);
+      if (!fromQuickBooks && paid > 0) add(s.paid_date ?? s.qb_synced_at, 'received', { name: deal.name, stage: s.stage, amount: paid });
+      const owed = round2(amount - paid);
+      if (s.paid_date || owed < 1 || !s.est_date) continue;
+      const late = s.est_date.slice(0, 7) < thisMonth;
+      add(late ? thisMonth : s.est_date, 'expected', { name: deal.name, stage: s.stage, amount: owed, late });
+    }
+  }
+  for (const m of months.values()) for (const k of ['receivedItems', 'expectedItems']) m[k].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+  return { months, fromQuickBooks };
+}
+
 /** Open A/R as of today from QuickBooks invoice balances. */
 export function openReceivables(ledger) {
   const open = (ledger?.invoices ?? []).filter((i) => !i.voided && i.balance > 0.005);

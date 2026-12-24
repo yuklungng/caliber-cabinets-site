@@ -1,7 +1,7 @@
 // Checks the pure parts of the sheet sync (job numbers, row keys, sections, comments) on made-up rows.
 // Run: node scripts/test-production-sync.mjs
 import assert from 'node:assert/strict';
-import { parseJobNumbers, buildRecords, buildCommentRecords, addLinkColumn, stableId, summarize, tempJobRef, sheetUnchanged, purgeOldVersions } from '../api/_lib/productionSync.js';
+import { parseJobNumbers, buildRecords, buildCommentRecords, addLinkColumn, stableId, summarize, tempJobRef, sheetUnchanged, purgeOldVersions, removalsWaiting } from '../api/_lib/productionSync.js';
 
 let failed = 0;
 const check = (name, fn) => {
@@ -139,6 +139,24 @@ check('a sheet is skipped only when both modified times are known and equal', ()
     assert.equal(seen.col, 'replaced_at');
     assert.equal(seen.val, '2026-12-01T00:00:00.000Z');
     assert.deepEqual(seen.opts, { count: 'exact' });
+  });
+}
+
+{
+  // A query stand-in: every filter is recorded, and awaiting it gives the table's answer.
+  const calls = [];
+  const db = (answers) => ({ from: (table) => {
+    const q = new Proxy({}, { get: (_, k) => (k === 'then' ? (ok) => ok(answers[table]) : (...a) => { calls.push([table, k, ...a]); return q; }) });
+    return q;
+  } });
+  const t = { raw: 'raw', runs: 'runs' };
+  const n = await removalsWaiting(db({ runs: { data: [{ started_at: '2026-12-24T17:00:00Z' }] }, raw: { count: 2 } }), t, 'install_schedule');
+  const none = await removalsWaiting(db({ runs: { data: [] } }), t, 'install_schedule');
+  check('rows missed once keep an unchanged sheet from being skipped', () => {
+    assert.equal(n, 2);
+    assert.equal(none, 0);
+    assert.ok(calls.some((c) => c.join() === 'raw,is,removed_at,'));
+    assert.ok(calls.some((c) => c.join() === 'raw,lt,last_seen_at,2026-12-24T17:00:00Z'));
   });
 }
 

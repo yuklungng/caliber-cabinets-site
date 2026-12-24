@@ -829,7 +829,7 @@ function LoadSheets({ onLoaded }) {
         else {
           if (key !== 'punch_list') await call('normalize', key);
           const w = read.written?.jobs ?? {};
-          note = `${w.inserted ?? 0} new, ${w.updated ?? 0} changed, ${w.removed ?? 0} gone`;
+          note = `${w.inserted ?? 0} new, ${w.updated ?? 0} changed, ${w.removed ?? 0} gone${w.waiting ? `, ${w.waiting} no longer on the sheet (load again to clear)` : ''}`;
         }
       } catch (e) { note = `not loaded (${e.message})`; }
       setNotes((n) => [...n, `${label}: ${note}`]);

@@ -213,6 +213,21 @@ export async function lastSourceModified(supabase, runsTable, sheetKey) {
   return data?.[0]?.source_modified_at ?? null;
 }
 
+/**
+ * Rows the last finished run did not find, still waiting for a second look before they are marked removed. While there are
+ * any, an unchanged sheet has to be read once more, or its old rows would stay for good.
+ */
+export async function removalsWaiting(supabase, { raw, runs }, sheetKey) {
+  const last = await supabase.from(runs).select('started_at').eq('sheet_key', sheetKey)
+    .not('finished_at', 'is', null).order('started_at', { ascending: false }).limit(1);
+  if (last.error) throw new Error(`${runs}: ${last.error.message}`);
+  if (!last.data?.length) return 0;
+  const { count, error } = await supabase.from(raw).select('row_id', { count: 'exact', head: true }).eq('sheet_key', sheetKey)
+    .is('removed_at', null).lt('last_seen_at', last.data[0].started_at);
+  if (error) throw new Error(`${raw}: ${error.message}`);
+  return count ?? 0;
+}
+
 /** True when the sheet's file has not changed since that run (both times known and equal). */
 export function sheetUnchanged(lastModified, modifiedTime) {
   if (!lastModified || !modifiedTime) return false;
@@ -266,6 +281,7 @@ export async function writeRecords({ supabase, t, sheetKey, records, sourceModif
     if (error) throw new Error(`${t.raw}: ${error.message}`);
   }
   removed = gone.length;
+  const waiting = existing.filter((e) => !seenIds.has(e.row_id) && !e.removed_at).length - removed;
 
   // Exceptions: keep open ones that still apply, resolve ones that no longer do, add new ones.
   const open = await supabase.from(t.exceptions).select('id, row_id, code').eq('sheet_key', sheetKey).is('resolved_at', null);
@@ -284,5 +300,5 @@ export async function writeRecords({ supabase, t, sheetKey, records, sourceModif
   await supabase.from(t.runs).update({
     finished_at: new Date().toISOString(), rows_seen: records.length, inserted, updated, removed,
   }).eq('id', run.data.id);
-  return { inserted, updated, unchanged, removed, exceptionsOpened: fresh.length, exceptionsResolved: stale.length };
+  return { inserted, updated, unchanged, removed, waiting, exceptionsOpened: fresh.length, exceptionsResolved: stale.length };
 }

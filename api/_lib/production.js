@@ -1,7 +1,7 @@
 /* global process */
 import { isReadOnlyPreview } from './readonly.js';
 import { isSheetsConfigured, listSharedSpreadsheets, listTabs, readAllRows, readColumnLinks, readTopRows, serviceAccountEmail } from './googleSheets.js';
-import { SHEETS, addLinkColumn, buildRecords, buildCommentRecords, lastSourceModified, purgeOldVersions, sheetUnchanged, summarize, writeRecords } from './productionSync.js';
+import { SHEETS, addLinkColumn, buildRecords, buildCommentRecords, lastSourceModified, purgeOldVersions, removalsWaiting, sheetUnchanged, summarize, writeRecords } from './productionSync.js';
 import { MANUAL_LINE_BASE, NORMALIZERS, cleanPartInput, hardwarePartRows, matchOrdersToJobs, readRawRows, summarizeNormalized, writeHardwareParts, writeNormalized } from './productionNormalize.js';
 import { SHOP_ONLY_STEPS, applyAliases, buildJobList, mergeStepTicks, orphanOrders, readAll, shapeForShop } from './productionJobs.js';
 import { activeJobs, justFinished, stepBlocked } from '../../src/components/production/shopStages.js';
@@ -225,7 +225,8 @@ export async function handleProduction(req, res, auth) {
         // Previous raw values are kept for 30 days (docs/production-sync-design.md); older ones go on every sync.
         versionsPurged = await purgeOldVersions(supabase, t.versions);
         // A sheet whose file has not changed since the last finished run is not read again (?force=1 reads it anyway).
-        if (req.query.force !== '1' && sheetUnchanged(await lastSourceModified(supabase, t.runs, sheetKey), modifiedTime)) {
+        if (req.query.force !== '1' && sheetUnchanged(await lastSourceModified(supabase, t.runs, sheetKey), modifiedTime)
+          && !(await removalsWaiting(supabase, t, sheetKey))) {
           return res.status(200).json({ sheet: sheetKey, mode: 'commit', skipped: 'unchanged since the last sync', modifiedTime, versionsPurged });
         }
       }

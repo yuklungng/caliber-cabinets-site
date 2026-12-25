@@ -10,6 +10,7 @@
  *   order-arrived POST  { rowId, kind, done, seen }    "Here" on the touchscreen, and its undo (shop sign-in); seen: how the line
  *                                                      looked there, so an old screen never answers for something newer
  *   visit-save    POST  { id, rowId | jobLabel, changes, remove }
+ *   visit-job     POST  { id, rowId, tied }         ties a visit and its list to a job, or (tied: false) takes them off it again
  *   item-save     POST  { id, rowId | visitId, text, remove }
  *   item-tick     POST  { id, done }                   a punch item done or not (shop sign-in)
  *   punch-import  GET   what would come over from the punch list sheet copy; POST brings it over, once
@@ -24,9 +25,10 @@ import { parseSheetDate, readRawRows } from './productionNormalize.js';
 import { stableId } from './productionSync.js';
 import { batchGetDealNames } from './hubspot.js';
 import { ORDER_KINDS, SHOP_ONLY_STEPS, STATIONS, hardwareReceived, orderSeen } from '../../src/components/production/shopStages.js';
-import { shortDealName } from '../../src/components/production/jobRules.js';
+import { addressOf, goingBack, shortDealName } from '../../src/components/production/jobRules.js';
+import { sameJobKey } from './productionFollow.js';
 
-const ACTIONS = new Set(['ready', 'job-start', 'job-details', 'order-save', 'order-arrived', 'visit-save', 'item-save', 'item-tick', 'punch-import']);
+const ACTIONS = new Set(['ready', 'job-start', 'job-details', 'order-save', 'order-arrived', 'visit-save', 'visit-job', 'item-save', 'item-tick', 'punch-import']);
 export const isPortalAction = (action) => ACTIONS.has(action);
 
 // ---- Input ----------------------------------------------------------------------------------------------------------
@@ -103,7 +105,9 @@ export async function readPortal(supabase, tbl) {
       readAll(supabase, tbl('job_visits'), '*', live),
       readAll(supabase, tbl('job_items'), '*', live),
     ]);
-    return { setup: true, details, orders, visits, items };
+    // A visit's own list is always where the visit is, also when tying the two to a job stopped halfway (visit-job).
+    const jobOf = new Map(visits.map((v) => [v.id, v.job_row_id ?? null]));
+    return { setup: true, details, orders, visits, items: items.map((i) => (jobOf.has(i.visit_id) ? { ...i, job_row_id: jobOf.get(i.visit_id) } : i)) };
   } catch (e) {
     if (isMissingTable(e)) return { setup: false, details: [], orders: [], visits: [], items: [] };
     throw e;
@@ -153,7 +157,7 @@ export function arrivedChange(row, done, today) {
 }
 
 export const shapeVisit = (v) => ({
-  id: v.id, rowId: v.job_row_id ?? null, label: v.job_label ?? null, on: v.visit_on ?? null, time: v.visit_time ?? null, who: v.who ?? null,
+  id: v.id, rowId: v.job_row_id ?? null, label: v.job_label ?? null, address: addressOf(v.job_label), on: v.visit_on ?? null, time: v.visit_time ?? null, who: v.who ?? null,
   phone: v.call_phone ?? null, confirmed: v.confirmed === true, partsReady: v.parts_ready === true, done: Boolean(v.done_at), doneAt: v.done_at ?? null, doneBy: v.done_by ?? null,
 });
 export const shapeItem = (i) => ({ id: i.id, visitId: i.visit_id ?? null, text: i.text, done: i.done === true, doneAt: i.done_at ?? null, doneBy: i.done_by ?? null });
@@ -211,7 +215,6 @@ export function applyPortal(list, portal) {
       ...(edited(d.contact_name) || edited(d.contact_phone) ? { contact } : {}),
     };
     const mine = (visits.get(j.rowId) ?? []).map(shapeVisit).sort((a, b) => Number(a.done) - Number(b.done) || (a.on ?? '9999').localeCompare(b.on ?? '9999'));
-    const going = mine.find((v) => !v.done);
     return {
       ...j,
       installs: j.installs.map((e) => ({ ...e, ...own_, ...(e === next && edited(d.confirmed) ? { confirmed: d.confirmed } : {}) })),
@@ -219,7 +222,7 @@ export function applyPortal(list, portal) {
       address, contact, contactName, contactPhone, installer: d.installer || null,
       deliveryTime: over(d.delivery_time, next?.deliveryTime), confirmed: d.confirmed ?? next?.confirmed === true, note: d.note || null,
       orders: ORDER_KINDS.map((k) => orderLine(k, orders.get(`${j.rowId}|${k}`), j)),
-      visits: mine, visit: going ? { on: going.on, time: going.time } : null,
+      visits: mine, visit: goingBack(mine),
       punch: (items.get(j.rowId) ?? []).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).map(shapeItem),
     };
   });
@@ -346,6 +349,28 @@ export function punchFrom(rawRow) {
     text: cut(what.join('. ') || (status && !/ready/i.test(status) ? status : ''), 300) || 'What to do was not written down',
     unread: cells.map(([k]) => k).filter((k) => !used.has(k)),
   };
+}
+
+/**
+ * The open rows of the copy that are still on the sheet, without the ones that came over before under another id: a row's id is made from
+ * its name and date (productionSync.js), so a new date or a number typed in makes a new row of the same work. The same customer
+ * and the same words, with the old row gone, is that; when there are more new rows than old ones, none is held back.
+ */
+export function withoutMoved(copy, haveVisit) {
+  const last = copy.reduce((m, r) => (r.last_seen_at > m ? r.last_seen_at : m), '');
+  const read = copy.flatMap((r) => {
+    const p = punchFrom(r);
+    const name = sameJobKey(r.raw.cells?.['Job Name']);
+    return p ? [{ p, removed: Boolean(r.removed_at), gone: Boolean(r.removed_at) || (r.last_seen_at ?? last) < last, key: name && `${name}|${p.text.toLowerCase()}` }] : [];
+  });
+  const alike = group(read, (r) => r.key);
+  return read.filter((r) => {
+    if (r.removed) return false;
+    if (haveVisit.has(r.p.visitId) || !r.key) return true;
+    const others = alike.get(r.key);
+    if (r.gone) return !others.some((x) => !x.gone); // its new row is brought over
+    return others.filter((x) => !x.gone && !haveVisit.has(x.p.visitId)).length > others.filter((x) => x.gone && haveVisit.has(x.p.visitId)).length;
+  }).map((r) => r.p);
 }
 
 // ---- Handler --------------------------------------------------------------------------------------------------------------
@@ -553,6 +578,36 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
       return res.status(200).json({ visit: shapeVisit(row) });
     }
 
+    if (action === 'visit-job') {
+      if (!isId(body.id)) bad('id is required');
+      if (!isId(body.rowId)) bad('rowId is required');
+      const tie = cleanBool(body.tied, 'tied');
+      const read = async () => must(await from('job_visits').select('*').eq('id', body.id).maybeSingle());
+      const to = tie ? body.rowId : null;
+      const moved = () => { throw new Conflict(tie ? 'Someone else tied this visit to another job. Load the page again.' : 'This visit is on another job now. Load the page again.'); };
+      let visit = await read();
+      if (!visit || visit.removed_at) return res.status(404).json({ error: 'That visit was removed' });
+      if (!tie && !visit.job_label) return res.status(409).json({ error: 'This visit was made on the job, so it stays there' });
+      if ((visit.job_row_id ?? null) !== to) {
+        if ((visit.job_row_id ?? null) !== (tie ? null : body.rowId)) moved();
+        if (tie) {
+          const job = must(await from('production_jobs').select('*').eq('source_row_id', to).maybeSingle());
+          const started = job && !job.removed_at ? must(await from('production_jobs').select('*').eq('origin', 'portal').is('removed_at', null)) : [];
+          if (!job || job.removed_at || !withoutDoubles([...started.filter((r) => r.source_row_id !== to), job]).includes(job)) throw new Conflict('That job is not in the list any more. Pick another one.');
+        }
+        await log(body.rowId, `visit ${body.id}.`, visit, { job_row_id: to });
+        // The visit goes first, and only from where it was seen: its list is read as being where the visit is (readPortal), so
+        // stopping after this loses nothing, and saying it again finishes it.
+        const change = from('job_visits').update({ job_row_id: to, updated_by: who, updated_at: now }).eq('id', body.id);
+        const [done] = must(await (tie ? change.is('job_row_id', null) : change.eq('job_row_id', body.rowId)).select('*'));
+        visit = done ?? await read();
+        if ((visit?.job_row_id ?? null) !== to) moved();
+      }
+      // Lines taken off the list go along too. What was added to the job itself has no visit_id and stays with the job.
+      const items = must(await from('job_items').update({ job_row_id: to, updated_by: who, updated_at: now }).eq('visit_id', body.id).select('*'));
+      return res.status(200).json({ visit: shapeVisit(visit), items: items.filter((i) => !i.removed_at).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).map(shapeItem) });
+    }
+
     if (action === 'item-save' || action === 'item-tick') {
       if (!isId(body.id)) bad('id is required');
       const tick = action === 'item-tick';
@@ -587,15 +642,16 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
     }
 
     // punch-import. The ids come from the sheet row, so doing it twice adds nothing, and what was removed here stays removed.
-    const raw = (await readRawRows(supabase, tbl('sheet_rows_raw'), 'punch_list')).filter((r) => !r.removed_at);
-    const rows = raw.map(punchFrom).filter(Boolean);
+    const copy = await readRawRows(supabase, tbl('sheet_rows_raw'), 'punch_list');
+    const raw = copy.filter((r) => !r.removed_at);
     const [jobs, visits, items] = await Promise.all([
       readAll(supabase, tbl('production_jobs'), 'source_row_id, job_number', (q) => q.is('removed_at', null).order('id')),
-      readAll(supabase, tbl('job_visits'), 'id', (q) => q.order('id')), readAll(supabase, tbl('job_items'), 'id', (q) => q.order('id')),
+      readAll(supabase, tbl('job_visits'), 'id, job_row_id', (q) => q.order('id')), readAll(supabase, tbl('job_items'), 'id', (q) => q.order('id')),
     ]);
-    const haveVisit = new Set(visits.map((v) => v.id));
+    const haveVisit = new Map(visits.map((v) => [v.id, v.job_row_id ?? null]));
+    const rows = withoutMoved(copy, haveVisit);
     const haveItem = new Set(items.map((i) => i.id));
-    const jobOf = (r) => { const hits = r.number ? jobs.filter((j) => String(j.job_number) === r.number) : []; return hits.length === 1 ? hits[0].source_row_id : null; };
+    const jobOf = (r) => { if (haveVisit.has(r.visitId)) return haveVisit.get(r.visitId); const hits = r.number ? jobs.filter((j) => String(j.job_number) === r.number) : []; return hits.length === 1 ? hits[0].source_row_id : null; };
     const todo = rows.filter((r) => !haveVisit.has(r.visitId) || !haveItem.has(r.itemId));
     const out = {
       onSheet: raw.length, tickedOff: raw.length - rows.length, hereAlready: rows.length - todo.length, toAdd: todo.length, withJob: todo.filter(jobOf).length,

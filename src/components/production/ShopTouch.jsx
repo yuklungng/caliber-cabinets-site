@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { STATIONS, WOOD, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, openPunch, orderLines, orderState, stationCounts, stuckDays, trafficJam } from './shopStages.js';
 import { FactIcon, SignalIcon, StationIcon, StepIcon } from './shopIcons.jsx';
-import { nameParts } from './jobRules.js';
+import { nameParts, placesOf } from './jobRules.js';
 import './shopTouch.css';
 
 // The shop touchscreen: a board of the six stations with a card per job, and one job's steps as big pictures.
@@ -56,6 +56,8 @@ function JobCard({ job, today, onOpen, mini }) {
   const stuck = stuckDays(job);
   const needs = jobNeeds(job, today);
   const left = openPunch(job); // while someone has to go back, the punch list is what is next
+  const visit = job.visit ?? null;
+  const later = left > 0 && Boolean(next || current !== 'out'); // still in the shop, with something on the punch list already
   const nextPic = next ? <StepIcon step={next.name} station={current} size={64} /> : left && current === 'out' ? <StepIcon step="Punch list done" station="out" size={64} /> : null;
   if (mini) {
     return (
@@ -76,8 +78,9 @@ function JobCard({ job, today, onOpen, mini }) {
           {here?.steps.map((s) => <i key={s.name} className={s.done ? 'on' : ''} />)}
         </span>
       </span>
-      {needs.length > 0 && (
+      {(needs.length > 0 || later) && (
         <span className="st-needs">
+          {later && <span className="st-need fix"><StepIcon step="Punch list done" station="out" size={40} /><span className="st-sr">Punch list: </span>{left} to do{visit?.on ? ` · ${fmt(visit.on, DATE)}` : ''}</span>}
           {needs.map((n) => <span key={n.kind} className={`st-need${n.state ? ' late' : ''}`}><span className="st-sr">{NEEDS[n.kind]}</span>{n.state && <SignalIcon level="late" size={36} />}<FactIcon name={NEED_ICON[n.kind] ?? n.kind} color="currentColor" /> {n.state === 'short' ? 'Short' : n.on ? fmt(n.on, DATE) : n.kind === 'crown' ? '' : '?'}</span>)}
         </span>
       )}
@@ -166,6 +169,17 @@ function PunchList({ items, busy, nudge, onTap }) {
         </button>
       ))}
     </section>
+  );
+}
+
+// The punch list of a job that is still at another station, and the day someone goes back. The whole row leads there.
+function ToPunch({ left, visit, open, onOpen }) {
+  return (
+    <button type="button" className="st-order st-to-punch" disabled={open} onClick={onOpen}>
+      <span className="st-fact-pic"><StepIcon step="Punch list done" station="out" size={56} /></span>
+      <span className="st-order-text"><strong>Punch list</strong><small>{left ? `${left} to do` : 'Going back'}</small>{visit?.on && <small><FactIcon name="house" size={28} color="currentColor" /> {fmt(visit.on, DATE)}</small>}</span>
+      {!open && <span className="st-here"><FactIcon name="next" size={44} color="currentColor" /></span>}
+    </button>
   );
 }
 
@@ -258,6 +272,7 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
   const orders = job.orders && orderLines(job).filter((o) => !(o.kind === 'materials' && woodHere && orderState(o, today) === 'unordered'));
   const installed = stations.at(-1).steps.some((s) => s.name === 'Installed' && s.done); // nothing left to come in
   const punch = station.key === 'out' ? job.punch ?? [] : [];
+  const left = openPunch(job);
   const orOne = (list, one) => (list.length ? list : [one].filter(Boolean));
   const date = (d) => (d?.on ? `${fmt(d.on, DAY)} ${fmt(d.on, DATE)}` : d?.text);
   const hardware = job.hardware ?? [];
@@ -273,7 +288,7 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
       <nav className="st-line" aria-label="Stations">
         {stations.map((s) => (
           <button key={s.key} type="button" className={`st-stop st-${s.key} ${s.state}${s.key === station.key ? ' open' : ''}${hint && s.key !== station.key && s.key === hint.at ? ' nudge' : ''}${last?.station === s.key ? ' just' : ''}`} onClick={() => setPicked(s.key)} aria-pressed={s.key === station.key}>
-            <span className="st-disc"><StationIcon station={s.key} size={76} />{s.state === 'done' && <em><FactIcon name="check" size={26} color="currentColor" /></em>}</span>
+            <span className="st-disc"><StationIcon station={s.key} size={76} />{s.state === 'done' && <em><FactIcon name="check" size={26} color="currentColor" /></em>}{s.key === 'out' && left > 0 && <b className="st-left">{left}<span className="st-sr"> to do on the punch list</span></b>}</span>
             <span>{s.label}</span>
           </button>
         ))}
@@ -301,8 +316,9 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
           })}
         </div>
         <aside className="st-facts">
+          {!installed && (left > 0 || job.visit) && <ToPunch left={left} visit={job.visit} open={station.key === 'out'} onOpen={() => setPicked('out')} />}
           {!installed && orders?.map((o) => <OrderRow key={o.kind} line={o} today={today} busy={busy === o.kind} just={last?.name === o.kind} onTap={tapOrder} />)}
-          {orOne(distinct('address'), job.address).map((v) => <Fact key={v} icon="pin" label="Address">{v}</Fact>)}
+          {placesOf(job).map((v, i) => <Fact key={v} icon="pin" label={i && v === job.visit?.address ? 'Address, punch list' : 'Address'}>{v}</Fact>)}
           {orOne(distinct('contact'), job.contact).map((v) => <Fact key={v} icon="phone" label="Contact">{v}</Fact>)}
           {job.paintColor && <Fact icon="paint" label="Paint / stain">{job.paintColor}</Fact>}
           {job.pvcTapeColor && <Fact icon="tape" label="Edge band">{job.pvcTapeColor}</Fact>}

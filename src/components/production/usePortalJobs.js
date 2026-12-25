@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { applyItem, applyOrder } from './shopStages.js';
+import { goingBack } from './jobRules.js';
 import { authHeaders } from './captureLib.js';
 
 // Saving for the office's job screens (api/_lib/productionPortal.js). Every field saves itself when it is changed. What could
@@ -64,7 +65,6 @@ function useSaver() {
   };
 }
 
-const nextVisit = (visits) => { const v = visits.find((x) => !x.done); return v ? { on: v.on, time: v.time } : null; };
 const put = (list, row) => (list.some((x) => x.id === row.id) ? list.map((x) => (x.id === row.id ? { ...x, ...row } : x)) : [...list, row]);
 
 /** data / setData: the answer of the jobs action. reload: reads it again. */
@@ -86,7 +86,7 @@ export default function usePortalJobs({ setData, reload, enabled }) {
   const ops = useMemo(() => {
     const onJob = (rowId, fn) => setData((d) => ({ ...d, jobs: d.jobs.map((j) => (j.rowId === rowId ? fn(j) : j)) }));
     const onLoose = (fn) => setData((d) => ({ ...d, looseVisits: fn(d.looseVisits ?? []) }));
-    const visitsOf = (rowId, fn) => (rowId ? onJob(rowId, (j) => { const visits = fn(j.visits); return { ...j, visits, visit: nextVisit(visits) }; }) : onLoose(fn));
+    const visitsOf = (rowId, fn) => (rowId ? onJob(rowId, (j) => { const visits = fn(j.visits); return { ...j, visits, visit: goingBack(visits) }; }) : onLoose(fn));
     const itemsOf = ({ rowId, visitId }, fn) => (rowId ? onJob(rowId, (j) => ({ ...j, punch: fn(j.punch) }))
       : onLoose((l) => l.map((v) => (v.id === visitId ? { ...v, items: fn(v.items) } : v))));
     return {
@@ -110,6 +110,24 @@ export default function usePortalJobs({ setData, reload, enabled }) {
         run: async () => {
           const d = await portalCall('visit-save', { id, ...(rowId ? { rowId } : {}), ...(jobLabel ? { jobLabel } : {}), changes });
           visitsOf(rowId, (l) => put(l, rowId || l.some((v) => v.id === id) ? d.visit : { ...d.visit, items: [] }));
+        },
+      }),
+      // The visit and its own list go to the job, or back to the visits without a job; what was added to the job itself stays there.
+      tie: (visit, rowId, tied) => save({
+        key: `visit ${visit.id}.job`, label: visit.label,
+        run: async () => {
+          const d = await portalCall('visit-job', { id: visit.id, rowId, tied });
+          setData((all) => {
+            const off = (all.looseVisits ?? []).filter((v) => v.id !== visit.id);
+            return {
+              ...all, looseVisits: tied ? off : [...off, { ...d.visit, items: d.items }],
+              jobs: all.jobs.map((j) => {
+                if (j.rowId !== rowId) return j;
+                const visits = [...j.visits.filter((v) => v.id !== visit.id), ...(tied ? [d.visit] : [])];
+                return { ...j, visits, visit: goingBack(visits), punch: [...j.punch.filter((i) => i.visitId !== visit.id), ...(tied ? d.items : [])] };
+              }),
+            };
+          });
         },
       }),
       removeVisit: (rowId, id) => save({ key: `visit ${id}`, label: 'Return visit', run: async () => { await portalCall('visit-save', { id, remove: true }); visitsOf(rowId, (l) => l.filter((v) => v.id !== id)); } }),

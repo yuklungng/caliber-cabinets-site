@@ -1135,7 +1135,7 @@ export default function ProductionView() {
           </div>
 
           {!listing && (<>
-            <OfficeJobs sections={sectionsNow} looseVisits={data.looseVisits ?? []} portal={portal} datesKnown={!data.linkError} onOpen={openPage}
+            <OfficeJobs jobs={data.jobs} sections={sectionsNow} looseVisits={data.looseVisits ?? []} portal={portal} datesKnown={!data.linkError} onOpen={openPage}
               onStarted={(rowId) => setPageId(rowId)} />
             <div className="oj" style={{ display: 'grid', gap: '10px' }}>
               <div><button type="button" className="oj-btn plain" onClick={() => setShowAll(true)}>Show all {data.jobs.length} jobs</button></div>

@@ -136,7 +136,7 @@ export function Visit({ visit, rowId = null, ops, children }) {
   const left = visit.done ? 0 : (visit.items ?? []).filter((i) => !i.done).length; // its own list; a job's list stays on the job
   return (
     <div className="oj-visit">
-      {visit.label && !rowId && <strong>{visit.label}</strong>}
+      {visit.label && (rowId ? <div className="oj-row"><strong>{visit.label}</strong><button type="button" className="oj-btn" onClick={() => ops.tie(visit, rowId, false)}>Not this job</button></div> : <strong>{visit.label}</strong>)}
       <div className="oj-fields">
         <Field type="date" label="Day" value={visit.on} onSave={save('on', 'day')} />
         <Field label="Time" value={visit.time} onSave={save('time', 'time')} max={60} />
@@ -229,6 +229,7 @@ export default function JobPage({ job, current, ops, saver, datesKnown, onBack, 
           {current ? (
             <div className="oj-fields">
               <Field label="Address" value={job.address} onSave={save('address', 'Address')} className="full" />
+              {!job.address && job.visit?.address && <p className="oj-note full">On the return visit: {job.visit.address}</p>}
               <Field label="Contact name" value={job.contactName} onSave={save('contactName', 'Contact name')} max={120} />
               <Field label="Phone" value={job.contactPhone} onSave={save('contactPhone', 'Phone')} type="tel" max={60} />
               <Field label="Installer" value={job.installer} onSave={save('installer', 'Installer')} max={120} />
@@ -236,7 +237,7 @@ export default function JobPage({ job, current, ops, saver, datesKnown, onBack, 
               <div className="full"><Check on={job.confirmed === true} onChange={save('confirmed', 'Confirmed')}>Customer confirmed the delivery</Check></div>
               <Field label="Note" value={job.note} onSave={save('note', 'Note')} lines max={1000} className="full" />
             </div>
-          ) : <><Fact label="Address">{job.address || 'Not written down'}</Fact><Fact label="Contact">{job.contact}</Fact><Fact label="Installer">{job.installer}</Fact><Fact label="Note">{job.note}</Fact></>}
+          ) : <><Fact label="Address">{job.address || job.visit?.address || 'Not written down'}</Fact><Fact label="Contact">{job.contact}</Fact><Fact label="Installer">{job.installer}</Fact><Fact label="Note">{job.note}</Fact></>}
         </section>
         {showPunch && punch}
         {children}

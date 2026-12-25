@@ -32,6 +32,83 @@ export const isInstalled = (job) => {
 /** The station a job is at, as its key and label; null when it is finished. */
 export const stationOf = (job) => { const { current, stations } = jobStations(job); return current && { key: current, label: stations.find((s) => s.key === current).label }; };
 
+// A phone number, not a house number.
+const PHONE = /^\+?1?[\s.-]*\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{4}\b/;
+/** The label of a visit with no job, "Name, address", in its two parts. Without a number in it, there is no address. */
+function labelParts(label) {
+  const text = String(label ?? '').replace(/\s+/g, ' ').trim();
+  const at = /^(.*?),\s*(\d.*)$/.exec(text) ?? /^(.*?),\s*(.*\d.*)$/.exec(text);
+  return at && !PHONE.test(at[2]) ? { name: at[1], address: at[2] } : { name: at ? at[1] : text, address: null };
+}
+export const addressOf = (label) => labelParts(label).address;
+
+/** Where someone goes back to next: the first open visit's day and time, and an address one of the open visits has. */
+export const goingBack = (visits) => {
+  const open = (visits ?? []).filter((v) => !v.done).sort((a, b) => (a.on ?? '9999').localeCompare(b.on ?? '9999'));
+  return open.length ? { on: open[0].on, time: open[0].time, address: open.map((v) => v.address).find(Boolean) ?? null } : null;
+};
+
+/**
+ * The addresses a job shows: its own, and the return visit's when the job has none or the visit is at another house. The same place
+ * is often written in two ways, so the house number decides.
+ */
+export function placesOf(job) {
+  const own = [...new Set((job.installs ?? []).map((e) => e.address).filter(Boolean))];
+  const list = own.length ? own : [job.address].filter(Boolean);
+  const there = job.visit?.address;
+  const house = /\d+/.exec(there ?? '')?.[0];
+  return there && !list.some((a) => (a.match(/\d+/g) ?? []).includes(house)) ? [...list, there] : list;
+}
+
+const nameWords = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/'/g, '').split(/[^a-z]+/).filter((w) => w.length > 1 && w !== 'and');
+const jobNumbersOf = (job) => [...new Set(`${job.name ?? ''} ${job.jobRef ?? ''} ${(job.invoices ?? []).map((i) => i.number).join(' ')}`.match(/\d{3,}/g) ?? [])];
+
+/** One wrong, missing, extra or swapped letter; two in a long word. Short words have to be the same. */
+function sameWord(a, b) {
+  if (a === b) return 1;
+  const most = Math.min(a.length, b.length) < 4 ? 0 : Math.min(a.length, b.length) < 8 ? 1 : 2;
+  if (Math.abs(a.length - b.length) > most || !most) return 0;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 0; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[a.length][b.length] <= most ? 0.8 : 0;
+}
+const newestFirst = (a, b) => (Number(jobNumbersOf(b)[0]) || 0) - (Number(jobNumbersOf(a)[0]) || 0);
+
+/**
+ * Jobs a visit's label may be about, best first: the number in it, the whole name, then the last name alone. A small
+ * misspelling still counts. Only ever a suggestion: a person picks.
+ */
+export function suggestJobs(label, jobs, most = 4) {
+  const { name } = labelParts(label);
+  const numbers = name.match(/\d{3,}/g) ?? [];
+  const mine = nameWords(name.split('(')[0]);
+  const score = (job) => {
+    if (jobNumbersOf(job).some((n) => numbers.includes(n))) return 4;
+    const theirs = nameWords(nameParts(job).who);
+    if (!mine.length || !theirs.length) return 0;
+    const [few, many] = mine.length <= theirs.length ? [mine, theirs] : [theirs, mine];
+    const hits = few.map((w) => Math.max(...many.map((x) => sameWord(w, x))));
+    if (hits.every(Boolean)) return 2 + hits.reduce((a, b) => a + b, 0) / hits.length - 1 / (few.length + 1);
+    const [a, b] = [mine.at(-1), theirs.at(-1)];
+    return a.length > 3 && b.length > 3 ? sameWord(a, b) : 0;
+  };
+  return jobs.filter((j) => !j.gone).map((j) => [score(j), j]).filter(([s]) => s).sort((a, b) => b[0] - a[0] || newestFirst(a[1], b[1])).slice(0, most).map(([, j]) => j);
+}
+
+/** Every job, old ones too, whose name or number has all the typed words; a small misspelling counts when nothing else does. */
+export function findJobs(query, jobs) {
+  const typed = String(query ?? '').toLowerCase().split(/[\s#,/()]+/).filter(Boolean);
+  if (!typed.length) return [];
+  const live = jobs.filter((j) => !j.gone).sort(newestFirst);
+  const text = (j) => `${j.name ?? ''} ${j.jobRef ?? ''} ${jobNumbersOf(j).join(' ')}`.toLowerCase();
+  const exact = live.filter((j) => { const t = text(j); return typed.every((w) => t.includes(w)); });
+  return exact.length ? exact : live.filter((j) => { const words = nameWords(j.name); return typed.every((w) => words.some((x) => sameWord(w, x))); });
+}
+
 const openVisits = (job) => (job.visits ?? []).filter((v) => !v.done);
 
 /**

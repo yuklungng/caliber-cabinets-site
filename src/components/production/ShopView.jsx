@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { STATIONS, WOOD, activeJobs, applyTick, byInstallDate, hardwareReceived, jobStations, nextVisit, stationCounts } from './shopStages.js';
+import { placesOf } from './jobRules.js';
 import { todayIso, weekDays } from './weekSchedule.js';
 import { StationIcon } from './shopIcons.jsx';
 import { openCapturePhoto, openPhoto } from './captureLib.js';
@@ -188,7 +189,7 @@ function JobDetail({ job, onBack, onStep }) {
   ]).filter(Boolean);
   // Where to go and who to call, from the install schedule. The sheet's one column holds the homeowner or the contractor.
   const distinct = (k) => [...new Set((job.installs ?? []).map((e) => e[k]).filter(Boolean))];
-  const addresses = distinct('address');
+  const addresses = placesOf(job);
   const contacts = distinct('contact');
   const hardware = job.hardware ?? [];
 

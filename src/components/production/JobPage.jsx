@@ -4,7 +4,7 @@ import { jobStations, orderLines, orderState } from './shopStages.js';
 import { ORDER_LABELS, isInstalled, missingOf, nameParts, notSavedText, openInstall, showDay, stationOf } from './jobRules.js';
 import { FactIcon, StationIcon } from './shopIcons.jsx';
 import { todayIso } from './weekSchedule.js';
-import { Unsaved, saveKeys } from './usePortalJobs.js';
+import { Unsaved, saveKeys, signedIn, wanted } from './usePortalJobs.js';
 import { typedDay, waitingValue } from './saveQueue.js';
 import './officeJobs.css';
 
@@ -52,10 +52,11 @@ export function Field({ label, value, onSave, type = 'text', lines, today, max =
   }, [dirty]);
   const picked = useRef(null); // the timer of a day picked in the calendar
   const unsent = useRef(null); // sends what is still in the field
+  const [by] = useState(signedIn);
   const send = (v) => { clearTimeout(picked.current); unsent.current = null; setDraft(null); setNote(''); onSave(type === 'date' ? v || null : v); };
   const tidy = (v) => (type === 'date' ? typedDay(v) : lines ? v.trim() : v.replace(/\s+/g, ' ').trim()); // null: not a day
   useEffect(() => {
-    unsent.current = dirty ? () => { const v = tidy(draft); if (v !== null && v !== saved) send(v); } : null;
+    unsent.current = dirty ? () => { const v = tidy(draft); if (v !== null && v !== saved && wanted(onSave.key, resets, by)) send(v); } : null;
   });
   // The field can go away without being left first, such as on a phone. What was typed is saved then too.
   useEffect(() => () => { clearTimeout(picked.current); unsent.current?.(); }, []);

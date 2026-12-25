@@ -746,7 +746,10 @@ await check('saves: only the newest change of a field counts', async () => {
   await q.save({ key: 'visit 1', label: 'v', run: async () => {}, clears: (u) => u.visitId === '1' });
   assert.deepEqual(failed(), ['phone']);
   q.forUser(); assert.deepEqual(failed(), ['phone']);
+  const before = q.get().resets;
   q.dismiss(); assert.deepEqual(q.get().undone, ['phone']);
+  // A field that goes away together with "Undo" must not send what was undone; other fields still may.
+  assert.deepEqual([q.wanted('phone', before, 'a'), q.wanted('day', before, 'a'), q.wanted('phone', q.get().resets, 'a'), q.wanted('day', before, 'b')], [false, true, true, false]);
   await q.save(change('phone', '3', { fail: true }));
   // What was still waiting is never sent for the next person.
   const late = gate();

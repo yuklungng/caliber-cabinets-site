@@ -44,6 +44,8 @@ export function createQueue(user = () => null) {
     retry: () => state.unsaved.filter((u) => u.failed).forEach(save),
     /** Gives up on what failed: the fields go back to what is saved. */
     dismiss: () => set({ unsaved: state.unsaved.filter((u) => !u.failed), undone: state.unsaved.filter((u) => u.failed).map((u) => u.key), saved: false, resets: state.resets + 1 }),
+    /** Whether what is typed in a field may still be sent: not after "Undo" was for it (resets: as the field last saw it), nor for someone else. */
+    wanted: (key, resets, by) => user() === by && (state.resets === resets || !state.undone.includes(key)),
     /** Someone else signed in: what the one before could not save is not theirs. */
     forUser: () => { if (state.unsaved.some((u) => u.by !== user())) set({ unsaved: state.unsaved.filter((u) => u.by === user()), saved: false }); },
   };

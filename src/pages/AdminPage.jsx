@@ -7,6 +7,7 @@ import { WinLossInsights } from '../components/WinLossInsights.jsx';
 import { VersionTag } from '../components/VersionTag.jsx';
 import { DarkModeContext, FixedOverlay } from '../components/FixedOverlay.jsx';
 import { uploadFiles } from '../lib/uploadFiles.js';
+import { unsavedWork } from '../lib/unsavedWork.js';
 import { FAQ_CATEGORIES, DEFAULT_FAQ_CATEGORY, sortFaqs } from '../lib/faqCategories.js';
 import { PERIOD_OPTIONS, periodRange, loadPeriodChoice, savePeriodChoice, formatRangeLabel, inRange, periodTotals, openReceivables, buildJobs, backlogTiles, TARGET_JOB_SIZE, todayPacific, daysBetween, customerIndex, agingBuckets, AGING_BUCKETS, priceHoldReminders, reconcile } from '../lib/financeLedger.js';
 const ProductionView = lazy(() => import('../components/production/ProductionView.jsx'));
@@ -8674,6 +8675,7 @@ export function AdminPage() {
   }
 
   async function handleLogout() {
+    if (unsavedWork.any && !window.confirm('Some changes in Production are not saved yet. Sign out and lose them?')) return;
     await fetch('/api/admin-auth', {
       method: 'POST',
       headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },

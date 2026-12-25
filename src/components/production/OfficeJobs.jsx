@@ -3,8 +3,7 @@ import { openPunch } from './shopStages.js';
 import { findJobs, isInstalled, missingOf, nameParts, openInstall, showDay, stationOf, suggestJobs } from './jobRules.js';
 import { StationIcon } from './shopIcons.jsx';
 import { todayIso } from './weekSchedule.js';
-import { Items, Missing, SaveState, Visit } from './JobPage.jsx';
-import { newId } from './usePortalJobs.js';
+import { Items, Missing, SaveState, Visit, Waiting } from './JobPage.jsx';
 import './officeJobs.css';
 
 // What the office opens on: the jobs being worked on, in three groups, each saying only what it still misses. Old jobs are
@@ -112,10 +111,10 @@ function PickJob({ visit, jobs, where, onPick }) {
   );
 }
 
-function LooseVisit({ visit, ops, resets, children }) {
+function LooseVisit({ visit, ops, children }) {
   const [open, setOpen] = useState(false);
   const left = visit.items.filter((i) => !i.done).length;
-  if (open) return <Visit key={resets} visit={visit} ops={ops}><Items place={{ visitId: visit.id }} items={visit.items} ops={ops} />{children}<div><button type="button" className="oj-btn" onClick={() => setOpen(false)}>Close</button></div></Visit>;
+  if (open) return <Visit visit={visit} ops={ops}><Items place={{ visitId: visit.id }} items={visit.items} ops={ops} />{children}<div><button type="button" className="oj-btn" onClick={() => setOpen(false)}>Close</button></div></Visit>;
   return (
     <div className="oj-loose"><button type="button" className="oj-card" onClick={() => setOpen(true)}>
       <span className="oj-name"><strong>{visit.label}</strong><small>No job chosen</small></span>
@@ -125,13 +124,11 @@ function LooseVisit({ visit, ops, resets, children }) {
   );
 }
 
-function AddVisit({ ops, has }) {
+function AddVisit({ ops }) {
   const [name, setName] = useState(null);
-  const [id, setId] = useState(newId); // the same one until it is saved
-  if (has(id)) { setId(newId()); setName(null); }
   if (name === null) return <div><button type="button" className="oj-btn" onClick={() => setName('')}>+ Visit to a job that is not listed</button></div>;
   return (
-    <form className="oj-field" onSubmit={async (e) => { e.preventDefault(); if (name.trim()) await ops.visit({ id, jobLabel: name.trim() }); }}>
+    <form className="oj-field" onSubmit={(e) => { e.preventDefault(); if (!name.trim()) return; ops.visit({ jobLabel: name.trim() }); setName(null); }}>
       <span>Customer</span>
       <span className="oj-with"><input type="text" autoFocus maxLength={200} aria-label="Customer" value={name} onChange={(e) => setName(e.target.value)} /><button type="submit" className="oj-btn go" disabled={!name.trim()}>Add</button><button type="button" className="oj-btn" onClick={() => setName(null)}>Cancel</button></span>
     </form>
@@ -172,7 +169,7 @@ export default function OfficeJobs({ jobs, sections, looseVisits, portal, datesK
   const [tied, setTied] = useState(null); // the visit just given a job: where it went, and the way back
   const [inShop, goingBack] = [shop, back].map((l) => new Set(l.map((j) => j.id)));
   const where = (j) => (j.stage === 'ready' ? 'Not in the shop yet' : inShop.has(j.id) ? `In the shop: ${stationOf(j)?.label ?? ''}` : goingBack.has(j.id) ? 'Installed, going back' : 'Finished');
-  const visitRow = (v) => <LooseVisit key={v.id} visit={v} ops={portal.ops} resets={portal.saver.resets}>
+  const visitRow = (v) => <LooseVisit key={v.id} visit={v} ops={portal.ops}>
     <PickJob visit={v} jobs={jobs} where={where} onPick={async (job) => { if (await portal.ops.tie(v, job.rowId, true)) setTied({ visit: v, job }); }} />
   </LooseVisit>;
   const isTied = tied && jobs.some((j) => j.rowId === tied.job.rowId && j.visits.some((v) => v.id === tied.visit.id));
@@ -199,7 +196,8 @@ export default function OfficeJobs({ jobs, sections, looseVisits, portal, datesK
         {back.map(row)}
         {loose.map(visitRow)}
         {!back.length && !loose.length && <p className="oj-empty">No return visits.</p>}
-        <AddVisit key={portal.saver.resets} ops={portal.ops} has={(id) => looseVisits.some((v) => v.id === id)} />
+        <Waiting list={portal.saver.unsaved.filter((u) => u.add && u.who && u.key.startsWith('visit ') && !looseVisits.some((v) => v.id === u.visitId))} />
+        <AddVisit ops={portal.ops} />
         {past.length > 0 && <details className="oj-more"><summary>Visits done, no job chosen ({past.length})</summary><div>{past.map(visitRow)}</div></details>}
       </Group>
       {gone.length > 0 && <Group title="No longer on the sheet" count={gone.length}>

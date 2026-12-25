@@ -3,8 +3,8 @@ import { jobStations, orderLines, orderState } from './shopStages.js';
 import { ORDER_LABELS, isInstalled, missingOf, nameParts, notSavedText, openInstall, showDay, stationOf } from './jobRules.js';
 import { FactIcon, StationIcon } from './shopIcons.jsx';
 import { todayIso } from './weekSchedule.js';
-import { Unsaved, newId, saveKeys } from './usePortalJobs.js';
-import { waitingValue } from './saveQueue.js';
+import { Unsaved, saveKeys } from './usePortalJobs.js';
+import { typedDay, waitingValue } from './saveQueue.js';
 import './officeJobs.css';
 
 // One job on one page: dates, colors, what to order, people, punch list and return visits. Each field saves itself when it is
@@ -35,40 +35,58 @@ export function NotSavedBar({ saver, nameOf }) {
  * (onSave.key), which the field shows until it is saved, also when the page was left and opened again in between.
  */
 export function Field({ label, value, onSave, type = 'text', lines, today, max = 300, className = '', placeholder }) {
-  const waiting = useContext(Unsaved).find((u) => u.key === onSave.key);
+  const { unsaved, undone, resets } = useContext(Unsaved);
+  const waiting = unsaved.find((u) => u.key === onSave.key);
   const [draft, setDraft] = useState(null);
+  const [note, setNote] = useState(''); // why a day was not taken
+  const [seen, setSeen] = useState(resets);
+  if (seen !== resets) { setSeen(resets); if (undone.includes(onSave.key)) setDraft(null); } // "Undo" was for this field
   const saved = waitingValue(waiting) ?? value ?? ''; // the newest change counts, so typing the old value again is a change too
-  const send = (v) => { setDraft(null); onSave(type === 'date' ? v || null : v); };
+  const send = (v) => { setDraft(null); setNote(''); onSave(type === 'date' ? v || null : v); };
   const change = (v) => {
-    setDraft(v);
+    setDraft(v); setNote('');
     // A picked day is complete at once; a cleared or half-typed one waits until the field is left.
-    if (type === 'date' && /^20[2-4]\d-/.test(v) && v !== saved) send(v);
+    if (type === 'date' && typedDay(v) === v && v !== saved) send(v);
   };
-  const leave = () => {
-    if (draft === null || (type === 'date' && draft === saved)) { setDraft(null); return; }
+  const leaveDay = (input) => {
+    // The browser gives an unfinished day as an empty one. That must not take the saved day away.
+    if (input.validity.badInput) { input.value = saved; setDraft(null); setNote(saved ? 'That day was not complete. The old one is still here.' : 'That day was not complete. Type it again.'); return; }
+    if (draft === null || draft === saved) { setDraft(null); return; }
+    const v = draft && typedDay(draft);
+    if (v === null) setNote('Not saved. Check the year.'); else if (v === saved) setDraft(null); else send(v);
+  };
+  const leave = (e) => {
+    if (type === 'date') { leaveDay(e.target); return; }
+    if (draft === null) return;
     const v = lines ? draft.trim() : draft.replace(/\s+/g, ' ').trim();
-    if (v === saved) setDraft(null); else if (type !== 'date' || v === '') send(v);
+    if (v === saved) setDraft(null); else send(v);
   };
   const props = { value: draft ?? saved, placeholder, onChange: (e) => change(e.target.value), onBlur: leave };
   return (
-    <label className={`oj-field ${className}${waiting?.failed ? ' bad' : ''}`}>
+    <label className={`oj-field ${className}${waiting?.failed || note ? ' bad' : ''}${draft !== null && draft !== saved ? ' typing' : ''}`}>
       <span>{label}</span>
       <span className="oj-with">
         {lines ? <textarea maxLength={max} {...props} /> : <input type={type} maxLength={type === 'date' ? undefined : max} {...props} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />}
         {today && !(draft ?? saved) && <button type="button" className="oj-btn" onClick={() => send(todayIso())}>Today</button>}
       </span>
+      {note && <span className="oj-why" role="alert">! {note}</span>}
     </label>
   );
 }
 
-export function Check({ on, onChange, children, disabled }) {
-  return <button type="button" className="oj-check" aria-pressed={on} disabled={disabled} onClick={() => onChange(!on)}><i>{on && <FactIcon name="check" size={20} color="currentColor" />}</i><span>{children}</span></button>;
+/** A tick box. It shows what was tapped at once, also while that is not saved yet (onChange.key, as in Field). */
+export function Check({ on: saved, onChange, children, disabled }) {
+  const waiting = useContext(Unsaved).unsaved.find((u) => u.key === onChange.key);
+  const on = Boolean(waiting ? waitingValue(waiting) : saved);
+  return <button type="button" className={`oj-check${waiting?.failed ? ' bad' : ''}`} aria-pressed={on} disabled={disabled && !waiting} onClick={() => onChange(!on)}><i>{on && <FactIcon name="check" size={20} color="currentColor" />}</i><span>{children}</span></button>;
 }
 
 const STATE_WORDS = { none: 'None needed', here: 'Here', short: 'Something missing', late: 'Late', coming: 'Coming', unordered: 'Not ordered' };
 const ICON = { materials: 'materials', hardware: 'hardware', doors: 'door' };
 
 function OrderLine({ job, line, ops, today }) {
+  // Something on it is not saved: keep it in sight, also when none is needed.
+  const stuck = useContext(Unsaved).unsaved.some((u) => u.failed && u.key.startsWith(saveKeys.order(job.rowId, line.kind, '')));
   const here = line.here && !line.byTick;
   const state = orderState(line, today);
   const label = ORDER_LABELS[line.kind];
@@ -81,52 +99,50 @@ function OrderLine({ job, line, ops, today }) {
         {line.byTick && <span className="oj-note">Ticked in the shop: Wood here</span>}
         {!line.here && <Check on={line.notNeeded} onChange={save('notNeeded', 'none needed')}>None needed</Check>}
       </header>
-      {!line.notNeeded && (
+      {(!line.notNeeded || stuck) && (
         <div className="three">
           <Field type="date" label="Ordered" value={line.orderedOn} onSave={save('orderedOn', 'ordered')} today />
           <Field type="date" label={line.dueText ? `Expected (sheet: ${line.dueText})` : 'Expected'} value={line.dueOn} onSave={save('dueOn', 'expected')} />
           <Field type="date" label="Came in" value={line.arrivedOn} onSave={save('arrivedOn', 'came in')} today />
         </div>
       )}
-      {here && !line.notNeeded && <div className="oj-row">
+      {here && (!line.notNeeded || stuck) && <div className="oj-row">
         <Field label="Something missing?" value={line.shortNote} onSave={save('shortNote', 'what is missing')} max={200} />
-        {line.shortNote && <Check on={Boolean(line.shortArrivedOn)} onChange={(v) => save('shortArrivedOn', 'the rest came in')(v ? today : null)}>The rest came in</Check>}
+        {line.shortNote && <Check on={Boolean(line.shortArrivedOn)} onChange={Object.assign((v) => save('shortArrivedOn', 'the rest came in')(v ? today : null), { key: saveKeys.order(job.rowId, line.kind, 'shortArrivedOn') })}>The rest came in</Check>}
       </div>}
     </div>
   );
 }
 
-// A line keeps its id until it is saved, so adding it again after a failure can never make two of it. has(id): it is saved.
-function AddLine({ label, placeholder, has, onAdd, max = 300 }) {
-  const [draft, setDraft] = useState(() => ({ id: newId(), text: '', sent: null }));
-  const { id, text } = draft;
-  const setText = (v) => setDraft((d) => ({ ...d, text: v }));
-  if (has(id)) setDraft({ id: newId(), text: text.trim() === draft.sent ? '' : text, sent: null }); // "Try again" saved it
-  async function add(e) {
-    e.preventDefault();
-    const t = text.trim();
-    if (!t) return;
-    setDraft({ id: newId(), text: '', sent: null }); // the next line can be typed while this one is saved
-    if (!(await onAdd(t, id))) setDraft((now) => (now.text ? now : { id, text: t, sent: t }));
-  }
+function AddLine({ label, placeholder, onAdd, max = 300 }) {
+  const [text, setText] = useState('');
+  const add = (e) => { e.preventDefault(); if (!text.trim()) return; onAdd(text.trim()); setText(''); };
   return (
-    <form className="oj-field" onSubmit={add}>
+    <form className={`oj-field${text.trim() ? ' typing' : ''}`} onSubmit={add}>
       <span className="oj-with"><input type="text" aria-label={label} placeholder={placeholder} maxLength={max} value={text} onChange={(e) => setText(e.target.value)} /><button type="submit" className="oj-btn" disabled={!text.trim()}>Add</button></span>
     </form>
   );
 }
 
-/** Punch items of a job, or of a visit to a job that is not listed. place: { rowId } or { visitId }. */
-export function Items({ place, items, ops }) {
+/** New lines or visits that are not saved yet, so that nobody adds them a second time. "Try again" and "Undo" are in the yellow bar. */
+export function Waiting({ list }) {
+  return list.map((u) => <div key={u.key} className={`oj-wait${u.failed ? ' bad' : ''}`}>{u.failed ? '! Not saved' : 'Saving…'}: {u.who ?? u.label}</div>);
+}
+
+/** Punch items of a job, or of a visit to a job that is not listed. place: { rowId } or { visitId }. visits: the ones of the job. */
+export function Items({ place, visits = [], items, ops }) {
+  const mine = (u) => (u.visitId ? u.visitId === place.visitId || visits.some((v) => v.id === u.visitId) : u.rowId === place.rowId);
+  const adding = useContext(Unsaved).unsaved.filter((u) => u.add && u.key.startsWith('item ') && mine(u) && !items.some((i) => `item ${i.id}` === u.key));
   return (
     <>
       {items.map((i) => (
         <div key={i.id} className="oj-item">
-          <Check on={i.done} onChange={(v) => ops.tick(place, i, v)}>{i.text}{i.done && i.doneBy ? ` · ${i.doneBy}` : ''}</Check>
+          <Check on={i.done} onChange={Object.assign((v) => ops.tick(place, i, v), { key: saveKeys.tick(i.id) })}>{i.text}{i.done && i.doneBy ? ` · ${i.doneBy}` : ''}</Check>
           <button type="button" className="oj-x" aria-label={`Take off the list: ${i.text}`} title="Take off the list" onClick={() => ops.removeItem(place, i)}>×</button>
         </div>
       ))}
-      <AddLine label="Add to the punch list" placeholder="What is to fix or bring" has={(id) => items.some((i) => i.id === id)} onAdd={(text, id) => ops.item({ ...place, id, text })} />
+      <Waiting list={adding} />
+      <AddLine label="Add to the punch list" placeholder="What is to fix or bring" onAdd={(text) => ops.item({ ...place, text })} />
     </>
   );
 }
@@ -180,16 +196,16 @@ export default function JobPage({ job, current, ops, saver, nameOf, datesKnown, 
   const visits = job.visits ?? [];
   const back = isInstalled(job);
   const bySelf = jobStations({ ...job, visit: null, punch: [{ done: true }] }).current === null;
-  const [visitId, setVisitId] = useState(newId); // of the next return visit: the same one until it is saved
-  if (visits.some((v) => v.id === visitId)) setVisitId(newId());
+  const adding = saver.unsaved.filter((u) => u.add && u.key.startsWith('visit ') && u.rowId === job.rowId && !visits.some((v) => v.id === u.visitId));
   const showPunch = !current || job.gone || back || at?.key === 'out' || job.punch.length > 0 || visits.length > 0;
   // Always at the same place in the tree, so what is being typed stays when the job turns into one that is going back.
   const punch = (
     <section className="oj-box wide" style={back ? { order: -1 } : undefined}>
       <h3>Punch list and going back</h3>
-      <Items place={{ rowId: job.rowId }} items={job.punch} ops={ops} />
+      <Items place={{ rowId: job.rowId }} visits={visits} items={job.punch} ops={ops} />
       {visits.map((v) => <Visit key={v.id} visit={v} rowId={job.rowId} ops={ops} />)}
-      <div><button type="button" className="oj-btn" disabled={saver.pending > 0} onClick={() => ops.visit({ rowId: job.rowId, id: visitId })}>+ Return visit</button></div>
+      <Waiting list={adding} />
+      <div><button type="button" className="oj-btn" disabled={saver.pending > 0 || adding.length > 0} onClick={() => ops.visit({ rowId: job.rowId })}>+ Return visit</button></div>
     </section>
   );
   return (
@@ -208,7 +224,7 @@ export default function JobPage({ job, current, ops, saver, nameOf, datesKnown, 
         </div>
         {missing.length > 0 && <div><p className="oj-note" style={{ marginBottom: '4px' }}>Still missing</p><Missing list={missing} /></div>}
       </div>
-      <div className="oj-grid" key={saver.resets}>
+      <div className="oj-grid">
         {!(current && back) && <section className="oj-box">
           <h3>Dates</h3>
           {delivery || install ? <div className="oj-dates"><div><span className="oj-note">Delivery</span><strong>{delivery || 'Not set'}</strong></div><div><span className="oj-note">Install</span><strong>{install || 'Not set'}</strong></div></div>

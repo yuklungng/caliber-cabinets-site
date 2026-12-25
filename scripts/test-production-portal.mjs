@@ -12,7 +12,7 @@ import { shopMayCall } from '../api/_lib/auth.js';
 import { SHOP_ACTIONS } from '../api/_lib/production.js';
 import { WOOD, activeJobs, dueInfo, jobNeeds, jobStations, orderLines, orderSeen, orderState, stepBlocked } from '../src/components/production/shopStages.js';
 import { addressOf, findJobs, missingOf, notSavedText, officeSections, placesOf, shortDealName, suggestJobs } from '../src/components/production/jobRules.js';
-import { createQueue, dropVisit, placeItem, placeVisit, waitingValue, whoseChange } from '../src/components/production/saveQueue.js';
+import { createQueue, dropVisit, placeItem, placeVisit, typedDay, waitingValue, whoseChange } from '../src/components/production/saveQueue.js';
 
 delete process.env.HUBSPOT_ACCESS_TOKEN;
 let failed = 0;
@@ -712,7 +712,8 @@ await check('hardware: the shop\'s day for an evening photo, a second number, an
 
 await check('saves: only the newest change of a field counts', async () => {
   const db = {};
-  const q = createQueue();
+  let user = 'a';
+  const q = createQueue(() => user);
   const gate = () => { let open; const shut = new Promise((ok) => { open = ok; }); return { open, shut }; };
   const change = (key, value, { fail = false, wait = null, ...more } = {}) => ({ key, label: key, changes: { [key]: value }, run: async () => { await wait; if (fail) throw new Error('No connection'); db[key] = value; }, ...more });
   const failed = () => q.get().unsaved.filter((u) => u.failed).map((u) => u.key);
@@ -744,8 +745,23 @@ await check('saves: only the newest change of a field counts', async () => {
   await q.save(change('phone', '2', { fail: true }));
   await q.save({ key: 'visit 1', label: 'v', run: async () => {}, clears: (u) => u.visitId === '1' });
   assert.deepEqual(failed(), ['phone']);
-  q.forUser('a'); assert.deepEqual(failed(), ['phone']);
-  q.forUser('b'); assert.deepEqual(failed(), []);
+  q.forUser(); assert.deepEqual(failed(), ['phone']);
+  q.dismiss(); assert.deepEqual(q.get().undone, ['phone']);
+  await q.save(change('phone', '3', { fail: true }));
+  // What was still waiting is never sent for the next person.
+  const late = gate();
+  const first = q.save(change('one', 1, { wait: late.shut }));
+  const second = q.save(change('two', 2));
+  await Promise.resolve(); await Promise.resolve();
+  user = 'b'; q.forUser(); assert.deepEqual(q.get().unsaved, []);
+  late.open(); await first;
+  assert.deepEqual([await second, db.two, q.get().pending], [false, undefined, 0]);
+  await q.save(change('two', 3)); assert.equal(db.two, 3);
+});
+
+await check('typed days: a short year, and one that cannot be right', () => {
+  assert.deepEqual(['2027-01-15', '0027-01-15', '0020-02-01', '2040-12-31'].map(typedDay), ['2027-01-15', '2027-01-15', '2020-02-01', '2040-12-31']);
+  assert.deepEqual(['0202-01-15', '2041-01-01', '1999-01-01', '0099-01-01', '', null].map(typedDay), [null, null, null, null, null, null]);
 });
 
 await check('saves: an answer goes where the visit is now', () => {

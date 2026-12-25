@@ -5,22 +5,24 @@ import { goingBack } from './jobRules.js';
 
 /**
  * One save at a time, in order. For each thing (job.key) only the newest change counts: it is in `unsaved` from the moment it is
- * made until it is saved, and an older one that fails late never comes back. state: { pending, unsaved: [{ ...job, failed, error }], saved, resets }.
- * job: { key, label, changes, rowId, visitId, who, run, clears }. clears(entry): what is no longer needed once this is saved.
+ * made until it is saved, and an older one that fails late never comes back. state: { pending, unsaved: [{ ...job, failed, error }], saved, undone, resets }.
+ * undone: the keys given up on last, resets: how often that was done.
+ * job: { key, label, changes, rowId, visitId, who, add, run, clears }. add: a new line or visit. clears(entry): what is no longer
+ * needed once this is saved. user(): who is signed in; a change is only ever sent for the person who made it.
  */
-export function createQueue() {
-  let state = { pending: 0, unsaved: [], saved: false, resets: 0 };
+export function createQueue(user = () => null) {
+  let state = { pending: 0, unsaved: [], saved: false, undone: [], resets: 0 };
   let chain = Promise.resolve();
   let count = 0;
-  let owner;
   const listeners = new Set();
   const set = (patch) => { state = { ...state, ...patch }; listeners.forEach((l) => l(state)); };
 
   function save(job) {
     count += 1;
-    const entry = { ...job, failed: false, error: null };
+    const entry = { ...job, failed: false, error: null, by: user() };
     set({ pending: state.pending + 1, unsaved: [...state.unsaved.filter((u) => u.key !== job.key), entry] });
     const turn = chain.then(async () => {
+      if (user() !== entry.by) { set({ pending: state.pending - 1, unsaved: state.unsaved.filter((u) => u !== entry) }); return false; }
       let error = null;
       try { await job.run(); } catch (e) { error = e.message || 'Not saved'; }
       set(error
@@ -41,14 +43,24 @@ export function createQueue() {
     idle: () => chain,
     retry: () => state.unsaved.filter((u) => u.failed).forEach(save),
     /** Gives up on what failed: the fields go back to what is saved. */
-    dismiss: () => set({ unsaved: state.unsaved.filter((u) => !u.failed), saved: false, resets: state.resets + 1 }),
+    dismiss: () => set({ unsaved: state.unsaved.filter((u) => !u.failed), undone: state.unsaved.filter((u) => u.failed).map((u) => u.key), saved: false, resets: state.resets + 1 }),
     /** Someone else signed in: what the one before could not save is not theirs. */
-    forUser: (user) => { if (owner !== undefined && owner !== user) set({ unsaved: [], saved: false, resets: state.resets + 1 }); owner = user; },
+    forUser: () => { if (state.unsaved.some((u) => u.by !== user())) set({ unsaved: state.unsaved.filter((u) => u.by === user()), saved: false }); },
   };
 }
 
 /** What a field shows until it is saved, or undefined when nothing is waiting. */
 export const waitingValue = (entry) => (entry ? Object.values(entry.changes ?? {})[0] ?? '' : undefined);
+
+/**
+ * A typed day as it is saved, or null when the year cannot be right. "27" for the year arrives here as 0027.
+ * The years are the ones the server takes (cleanDay in api/_lib/productionPortal.js).
+ */
+export function typedDay(value) {
+  const m = /^(\d{4})(-\d{2}-\d{2})$/.exec(value ?? '');
+  const year = m && (Number(m[1]) < 100 ? 2000 + Number(m[1]) : Number(m[1]));
+  return year >= 2020 && year <= 2040 ? `${year}${m[2]}` : null;
+}
 
 // A visit can go to a job, or back, while something on it is not saved yet. So an answer is put where the visit is now.
 const put = (list, row) => (list.some((x) => x.id === row.id) ? list.map((x) => (x.id === row.id ? { ...x, ...row } : x)) : [...list, row]);

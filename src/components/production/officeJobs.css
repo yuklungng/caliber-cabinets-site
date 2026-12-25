@@ -40,11 +40,13 @@ button.oj-card:hover { border-color: var(--brand); }
 .oj-field { display: grid; gap: 4px; align-content: start; min-width: 0; } .oj-field > span { font-size: 14px; font-weight: 600; color: var(--soft); }
 .oj-field :is(input, textarea) { width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 9px 12px; border: 1px solid #8b95a3; border-radius: 10px; background: #fff; color: var(--ink); font: inherit; font-size: 16px; }
 .oj-field textarea { min-height: 80px; resize: vertical; } .oj-field.bad :is(input, textarea) { border: 2px solid #111; background: #fff7d1; }
+.oj-why { font-weight: 600; color: var(--ink); } .oj:has(.typing) .oj-saved.ok { visibility: hidden; }
+.oj-wait { padding: 10px 14px; border: 1px dashed #8b95a3; border-radius: 10px; color: var(--soft); overflow-wrap: anywhere; } .oj-wait.bad { border: 2px solid #111; background: #fff7d1; color: #111; font-weight: 600; }
 .oj-field .oj-with { display: flex; gap: 6px; } .oj-field .oj-with .oj-btn { flex-shrink: 0; padding: 8px 12px; }
 .oj-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .oj-dates strong { display: block; font-size: 20px; }
 .oj-check { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 14px 6px 8px; border: 1px solid #8b95a3; border-radius: 10px; background: #fff; color: var(--ink); font-weight: 600 !important; text-align: left; }
 .oj-check i { width: 26px; height: 26px; display: grid; place-items: center; flex-shrink: 0; border: 2px solid #6b7683; border-radius: 6px; background: #fff; color: #fff; }
-.oj-check[aria-pressed="true"] { border-color: var(--good); background: #eaf1ff; color: var(--good); } .oj-check[aria-pressed="true"] i { border-color: var(--good); background: var(--good); }
+.oj-check[aria-pressed="true"] { border-color: var(--good); background: #eaf1ff; color: var(--good); } .oj-check[aria-pressed="true"] i { border-color: var(--good); background: var(--good); } .oj-check.bad { border: 2px solid #111; background: #fff7d1; color: #111; }
 .oj-order { display: grid; gap: 10px; padding: 14px 0 0; border-top: 1px solid var(--line); } .oj-order:first-of-type { border-top: 0; padding-top: 0; }
 .oj-order > header { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; } .oj-order > header .oj-check { margin-left: auto; }
 .oj-order .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }

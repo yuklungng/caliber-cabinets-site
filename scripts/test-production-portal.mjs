@@ -705,6 +705,11 @@ await check('hardware: the shop\'s day for an evening photo, a second number, an
   assert.equal(portalAliases(new Map(), [mine, row(7002)]).has('#7002'), false, 'a job of its own');
   const db = fresh({ dev_production_jobs: [mine], dev_order_captures: [{ id: 'c', job_ref: '#7002', status: 'saved', created_at: '2027-01-11T03:00:00Z', saved_at: null, removed_at: null }] });
   assert.equal((await call(db, 'order-save', { rowId: uid(1), kind: 'hardware', changes: { dueOn: '2027-02-02' } })).body.order.orderedOn, '2027-01-10');
+  // The list's day cannot be cleared, so the screen offers no "Clear" for it. Another day typed over it can.
+  const day = async (orderedOn) => { const r = await call(db, 'order-save', { rowId: uid(1), kind: 'hardware', changes: { orderedOn } }); const { order } = r.body; return [order.orderedOn, order.orderedFromList ?? false]; };
+  assert.deepEqual(await day(null), ['2027-01-10', true]);
+  assert.deepEqual(await day('2025-12-20'), ['2025-12-20', false]);
+  assert.deepEqual(await day(null), ['2027-01-10', true]);
   const [job] = listOf([row(1, { steps: { ...row(1).steps, 'Doors Hinged': true } })]);
   assert.equal(missingOf(job, TODAY).some((m) => ['hardware', 'doors'].includes(m.key)), false);
   assert.equal(missingOf({ ...job, steps: { ...job.steps, 'Doors Hinged': false } }, TODAY).some((m) => m.key === 'doors'), true);

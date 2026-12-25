@@ -34,8 +34,9 @@ export function NotSavedBar({ saver, nameOf }) {
 /**
  * A text or date field that saves when it is left. draft: what is being typed. After that the change is among the unsaved ones
  * (onSave.key), which the field shows until it is saved, also when the page was left and opened again in between.
+ * fixed: the day comes from elsewhere, so there is no "Clear". onClear: told when a day is taken away. onUndo: saves it when it is put back, instead of onSave.
  */
-export function Field({ label, value, onSave, type = 'text', lines, today, max = 300, className = '', placeholder }) {
+export function Field({ label, value, onSave, type = 'text', lines, today, max = 300, className = '', placeholder, fixed, onClear, onUndo }) {
   const { unsaved, undone, resets } = useContext(Unsaved);
   const waiting = unsaved.find((u) => u.key === onSave.key);
   const [draft, setDraft] = useState(null);
@@ -53,7 +54,8 @@ export function Field({ label, value, onSave, type = 'text', lines, today, max =
   const picked = useRef(null); // the timer of a day picked in the calendar
   const unsent = useRef(null); // sends what is still in the field
   const [by] = useState(signedIn);
-  const send = (v) => { clearTimeout(picked.current); unsent.current = null; setDraft(null); setNote(''); onSave(type === 'date' ? v || null : v); };
+  const [cleared, setCleared] = useState(''); // the day that "Clear" took away, for "Undo"
+  const send = (v, out = onSave) => { clearTimeout(picked.current); if (v) setCleared(''); unsent.current = null; setDraft(null); setNote(''); out(type === 'date' ? v || null : v); };
   const tidy = (v) => (type === 'date' ? typedDay(v) : lines ? v.trim() : v.replace(/\s+/g, ' ').trim()); // null: not a day
   useEffect(() => {
     unsent.current = dirty ? () => { const v = tidy(draft); if (v !== null && v !== saved && wanted(onSave.key, resets, by)) send(v); } : null;
@@ -74,19 +76,29 @@ export function Field({ label, value, onSave, type = 'text', lines, today, max =
     const v = draft && typedDay(draft);
     if (v === null) setNote('Not saved. Check the year.'); else if (v === saved) setDraft(null); else send(v);
   };
+  const shown = draft ?? saved;
+  const clear = () => {
+    clearTimeout(picked.current); keyed.current = false;
+    setCleared(typedDay(shown) ?? saved); onClear?.();
+    if (saved) send(''); else { unsent.current = null; setDraft(null); setNote(''); }
+  };
   const leave = (e) => {
     if (type === 'date') { keyed.current = false; leaveDay(e.target); return; }
     if (draft === null) return;
     const v = tidy(draft);
     if (v === saved) setDraft(null); else send(v);
   };
-  const props = { value: draft ?? saved, placeholder, onChange: (e) => change(e.target.value), onBlur: leave };
+  const props = { value: shown, placeholder, onChange: (e) => change(e.target.value), onBlur: leave };
   return (
     <label className={`oj-field ${className}${waiting?.failed || note ? ' bad' : ''}${dirty ? ' typing' : ''}`}>
       <span>{label}</span>
       <span className="oj-with">
         {lines ? <textarea maxLength={max} {...props} /> : <input type={type} maxLength={type === 'date' ? undefined : max} {...props} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); else if (/^(\d|Backspace|Delete|ArrowUp|ArrowDown|Unidentified)$/.test(e.key)) keyed.current = true; }} />}
-        {today && !(draft ?? saved) && <button type="button" className="oj-btn" onClick={() => send(todayIso())}>Today</button>}
+        {/* Each has its own key: leaving the field can change the button under the finger, and the tap must not count for the new one. */}
+        {type === 'date' && (shown || saved
+          ? !fixed && <button key="clear" type="button" className="oj-btn plain" aria-label={`Clear: ${label}`} onClick={clear}>Clear</button>
+          : cleared ? <button key="undo" type="button" className="oj-btn plain" aria-label={`Undo clearing: ${label}`} onClick={() => send(cleared, onUndo)}>Undo</button>
+            : today && <button key="today" type="button" className="oj-btn" onClick={() => send(todayIso())}>Today</button>)}
       </span>
       {note && <span className="oj-why" role="alert">! {note}</span>}
     </label>
@@ -120,7 +132,7 @@ function OrderLine({ job, line, ops, today }) {
       </header>
       {(!line.notNeeded || stuck) && (
         <div className="three">
-          <Field type="date" label="Ordered" value={line.orderedOn} onSave={save('orderedOn', 'ordered')} today />
+          <Field type="date" label={line.orderedFromList ? 'Ordered (hardware list)' : 'Ordered'} value={line.orderedOn} onSave={save('orderedOn', 'ordered')} today fixed={line.orderedFromList} />
           <Field type="date" label={line.dueText ? `Expected (sheet: ${line.dueText})` : 'Expected'} value={line.dueOn} onSave={save('dueOn', 'expected')} />
           <Field type="date" label="Came in" value={line.arrivedOn} onSave={save('arrivedOn', 'came in')} today />
         </div>
@@ -168,13 +180,21 @@ export function Items({ place, visits = [], items, ops }) {
 
 export function Visit({ visit, rowId = null, ops, children }) {
   const [removing, setRemoving] = useState(false);
+  const { unsaved } = useContext(Unsaved);
+  // Taking the day away takes "Customer confirmed" away too. "Undo" brings back both in one save, but only for the day the customer said yes to.
+  const confirmedDay = useRef(null);
   const save = (field, name) => Object.assign((v) => ops.visit({ rowId, id: visit.id, changes: { [field]: v }, label: `Return visit, ${name}` }), { key: saveKeys.visit(visit.id, field) });
+  const dayCleared = () => {
+    const confirmed = waitingValue(unsaved.find((u) => u.key === saveKeys.visit(visit.id, 'confirmed'))) ?? visit.confirmed;
+    if (visit.on) confirmedDay.current = confirmed ? visit.on : null;
+  };
+  const dayBack = (on) => (on === confirmedDay.current ? ops.visit({ rowId, id: visit.id, changes: { on, confirmed: true }, label: 'Return visit, day' }) : save('on', 'day')(on));
   const left = visit.done ? 0 : (visit.items ?? []).filter((i) => !i.done).length; // its own list; a job's list stays on the job
   return (
     <div className="oj-visit">
       {visit.label && (rowId ? <div className="oj-row"><strong>{visit.label}</strong><button type="button" className="oj-btn" onClick={() => ops.tie(visit, rowId, false)}>Not this job</button></div> : <strong>{visit.label}</strong>)}
       <div className="oj-fields">
-        <Field type="date" label="Day" value={visit.on} onSave={save('on', 'day')} />
+        <Field type="date" label="Day" value={visit.on} onSave={save('on', 'day')} onClear={dayCleared} onUndo={dayBack} />
         <Field label="Time" value={visit.time} onSave={save('time', 'time')} max={60} />
         <Field label="Who goes" value={visit.who} onSave={save('who', 'who goes')} max={120} />
         <Field label="Phone to call" value={visit.phone} onSave={save('phone', 'phone')} max={60} type="tel" />

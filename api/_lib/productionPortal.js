@@ -133,12 +133,14 @@ export function orderLine(kind, row, job) {
   const sheet = sheetLine(kind, job);
   const same = row && !row.arrived_on && !sheet.here && !row.short_note && row.not_needed !== true
     && (row.ordered_on ?? null) === sheet.orderedOn && (row.due_on ?? null) === sheet.dueOn;
-  if (!row || same) return { ...sheet, fromSheet: job.origin !== 'portal' };
+  // The hardware list says when it was ordered. That day cannot be taken away here, only another one typed over it.
+  const orderedFromList = kind === 'hardware' && Boolean(sheet.orderedOn) && (row?.ordered_on ?? sheet.orderedOn) === sheet.orderedOn;
+  if (!row || same) return { ...sheet, fromSheet: job.origin !== 'portal', ...(orderedFromList ? { orderedFromList } : {}) };
   return {
     kind, orderedOn: row.ordered_on ?? (kind === 'hardware' ? sheet.orderedOn : null), ordered: sheet.ordered,
     dueOn: row.due_on ?? null, dueText: row.due_on ? null : sheet.dueText, dueFromSheet: Boolean(row.due_on) && row.due_on === sheet.dueOn,
     arrivedOn: row.arrived_on ?? null, here: Boolean(row.arrived_on), shortNote: row.short_note ?? null, shortArrivedOn: row.short_arrived_on ?? null,
-    notNeeded: row.not_needed === true, fromSheet: false,
+    notNeeded: row.not_needed === true, fromSheet: false, ...(orderedFromList ? { orderedFromList } : {}),
   };
 }
 

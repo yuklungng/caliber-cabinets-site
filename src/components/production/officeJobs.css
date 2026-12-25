@@ -66,8 +66,9 @@ button.oj-card:hover { border-color: var(--brand); }
 
 .oj-more > .oj-row { display: flex; } .oj-order > .oj-row { align-items: flex-end; } .oj-order > .oj-row .oj-field { flex: 1 1 260px; }
 
+@media (max-width: 900px) { .oj-order .three { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 700px) {
-  .oj-grid, .oj-order .three { grid-template-columns: minmax(0, 1fr); }
+  .oj-grid { grid-template-columns: minmax(0, 1fr); }
   .oj-card { grid-template-columns: minmax(0, 1fr); } .oj-side { justify-items: start; text-align: left; white-space: normal; } .oj-card .oj-btn.go { width: 100%; } .oj-pick .oj-side { justify-content: flex-start; }
 }
 @media (max-width: 420px) { .oj-fields { grid-template-columns: minmax(0, 1fr); } }

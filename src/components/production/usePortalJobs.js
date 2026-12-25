@@ -90,7 +90,7 @@ export default function usePortalJobs({ setData: setHere, reload, enabled }) {
         run: async () => { const d = await portalCall('order-save', { rowId: job.rowId, kind, changes }); onJob(job.rowId, (j) => applyOrder(j, d.order)); },
       }),
       visit: ({ rowId = null, jobLabel = null, id = newId(), changes = {}, label = 'Return visit' }) => save({
-        key: saveKeys.visit(id, Object.keys(changes).join()), changes, label, rowId, visitId: id, add: !Object.keys(changes).length, ...(jobLabel ? { who: jobLabel } : {}),
+        key: saveKeys.visit(id, Object.keys(changes)[0] ?? ''), changes, label, rowId, visitId: id, add: !Object.keys(changes).length, ...(jobLabel ? { who: jobLabel } : {}),
         run: async () => {
           const d = await portalCall('visit-save', { id, ...(rowId ? { rowId } : {}), ...(jobLabel ? { jobLabel } : {}), changes });
           setData((all) => placeVisit(all, d.visit, rowId));

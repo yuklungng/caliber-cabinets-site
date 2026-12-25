@@ -8675,7 +8675,7 @@ export function AdminPage() {
   }
 
   async function handleLogout() {
-    if (unsavedWork.any && !window.confirm('Some changes in Production are not saved yet. Sign out and lose them?')) return;
+    if ((unsavedWork.any || unsavedWork.drafts > 0) && !window.confirm('Some changes in Production are not saved yet. Sign out and lose them?')) return;
     await fetch('/api/admin-auth', {
       method: 'POST',
       headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },

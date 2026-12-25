@@ -1,4 +1,5 @@
-import { useContext, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { unsavedWork } from '../../lib/unsavedWork.js';
 import { jobStations, orderLines, orderState } from './shopStages.js';
 import { ORDER_LABELS, isInstalled, missingOf, nameParts, notSavedText, openInstall, showDay, stationOf } from './jobRules.js';
 import { FactIcon, StationIcon } from './shopIcons.jsx';
@@ -42,11 +43,19 @@ export function Field({ label, value, onSave, type = 'text', lines, today, max =
   const [seen, setSeen] = useState(resets);
   if (seen !== resets) { setSeen(resets); if (undone.includes(onSave.key)) setDraft(null); } // "Undo" was for this field
   const saved = waitingValue(waiting) ?? value ?? ''; // the newest change counts, so typing the old value again is a change too
+  const keyed = useRef(false); // the day is being typed, not picked
+  const dirty = draft !== null && draft !== saved;
+  useEffect(() => { // closing the page or signing out asks first
+    if (!dirty) return undefined;
+    unsavedWork.drafts += 1;
+    return () => { unsavedWork.drafts -= 1; };
+  }, [dirty]);
   const send = (v) => { setDraft(null); setNote(''); onSave(type === 'date' ? v || null : v); };
   const change = (v) => {
     setDraft(v); setNote('');
-    // A picked day is complete at once; a cleared or half-typed one waits until the field is left.
-    if (type === 'date' && typedDay(v) === v && v !== saved) send(v);
+    // A day picked in the calendar is saved at once. While one is typed over another, every part makes a day that nobody chose,
+    // and so does turning the wheels on a phone: those wait until the field is left.
+    if (type === 'date' && !keyed.current && !globalThis.matchMedia?.('(pointer: coarse)').matches && typedDay(v) === v && v !== saved) send(v);
   };
   const leaveDay = (input) => {
     // The browser gives an unfinished day as an empty one. That must not take the saved day away.
@@ -56,17 +65,17 @@ export function Field({ label, value, onSave, type = 'text', lines, today, max =
     if (v === null) setNote('Not saved. Check the year.'); else if (v === saved) setDraft(null); else send(v);
   };
   const leave = (e) => {
-    if (type === 'date') { leaveDay(e.target); return; }
+    if (type === 'date') { keyed.current = false; leaveDay(e.target); return; }
     if (draft === null) return;
     const v = lines ? draft.trim() : draft.replace(/\s+/g, ' ').trim();
     if (v === saved) setDraft(null); else send(v);
   };
   const props = { value: draft ?? saved, placeholder, onChange: (e) => change(e.target.value), onBlur: leave };
   return (
-    <label className={`oj-field ${className}${waiting?.failed || note ? ' bad' : ''}${draft !== null && draft !== saved ? ' typing' : ''}`}>
+    <label className={`oj-field ${className}${waiting?.failed || note ? ' bad' : ''}${dirty ? ' typing' : ''}`}>
       <span>{label}</span>
       <span className="oj-with">
-        {lines ? <textarea maxLength={max} {...props} /> : <input type={type} maxLength={type === 'date' ? undefined : max} {...props} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />}
+        {lines ? <textarea maxLength={max} {...props} /> : <input type={type} maxLength={type === 'date' ? undefined : max} {...props} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); else if (/^(\d|Backspace|Delete|ArrowUp|ArrowDown|Unidentified)$/.test(e.key)) keyed.current = true; }} />}
         {today && !(draft ?? saved) && <button type="button" className="oj-btn" onClick={() => send(todayIso())}>Today</button>}
       </span>
       {note && <span className="oj-why" role="alert">! {note}</span>}
@@ -86,7 +95,7 @@ const ICON = { materials: 'materials', hardware: 'hardware', doors: 'door' };
 
 function OrderLine({ job, line, ops, today }) {
   // Something on it is not saved: keep it in sight, also when none is needed.
-  const stuck = useContext(Unsaved).unsaved.some((u) => u.failed && u.key.startsWith(saveKeys.order(job.rowId, line.kind, '')));
+  const stuck = useContext(Unsaved).unsaved.some((u) => u.key.startsWith(saveKeys.order(job.rowId, line.kind, '')) && u.key !== saveKeys.order(job.rowId, line.kind, 'notNeeded'));
   const here = line.here && !line.byTick;
   const state = orderState(line, today);
   const label = ORDER_LABELS[line.kind];

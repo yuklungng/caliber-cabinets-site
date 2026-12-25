@@ -40,7 +40,7 @@ button.oj-card:hover { border-color: var(--brand); }
 .oj-field { display: grid; gap: 4px; align-content: start; min-width: 0; } .oj-field > span { font-size: 14px; font-weight: 600; color: var(--soft); }
 .oj-field :is(input, textarea) { width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 9px 12px; border: 1px solid #8b95a3; border-radius: 10px; background: #fff; color: var(--ink); font: inherit; font-size: 16px; }
 .oj-field textarea { min-height: 80px; resize: vertical; } .oj-field.bad :is(input, textarea) { border: 2px solid #111; background: #fff7d1; }
-.oj-why { font-weight: 600; color: var(--ink); } .oj:has(.typing) .oj-saved.ok { visibility: hidden; }
+.oj-field > .oj-why { font-weight: 600; color: var(--ink); } .oj:has(.typing) .oj-saved.ok { visibility: hidden; }
 .oj-wait { padding: 10px 14px; border: 1px dashed #8b95a3; border-radius: 10px; color: var(--soft); overflow-wrap: anywhere; } .oj-wait.bad { border: 2px solid #111; background: #fff7d1; color: #111; font-weight: 600; }
 .oj-field .oj-with { display: flex; gap: 6px; } .oj-field .oj-with .oj-btn { flex-shrink: 0; padding: 8px 12px; }
 .oj-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .oj-dates strong { display: block; font-size: 20px; }

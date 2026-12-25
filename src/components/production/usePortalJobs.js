@@ -38,11 +38,9 @@ export const saveKeys = {
 export const Unsaved = createContext({ unsaved: [], undone: [], resets: 0 });
 
 const queue = createQueue(() => sessionStorage.getItem('admin_user'));
-const ask = (e) => { e.preventDefault(); e.returnValue = ''; };
-queue.subscribe(({ unsaved }) => { // closing the page or signing out would lose them, also from another part of the admin panel
-  unsavedWork.any = unsaved.length > 0;
-  if (unsaved.length) globalThis.addEventListener?.('beforeunload', ask); else globalThis.removeEventListener?.('beforeunload', ask);
-});
+// Closing the page would lose what is not saved, also from another part of the admin panel.
+globalThis.addEventListener?.('beforeunload', (e) => { if (unsavedWork.any || unsavedWork.drafts) { e.preventDefault(); e.returnValue = ''; } });
+queue.subscribe(({ unsaved }) => { unsavedWork.any = unsaved.length > 0; });
 const { save } = queue;
 // The page that is open now. A save can finish, or be tried again, after the page it was made on was closed.
 const screen = { set: null };

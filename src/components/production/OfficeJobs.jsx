@@ -87,7 +87,7 @@ function GoneRow({ job, onOpen }) {
 const MOST = 8;
 /** One job to pick: who, rooms and number, and where it is, so two jobs of one customer can be told apart. */
 function PickRow({ job, where, onPick, disabled }) {
-  return <button type="button" className="oj-card oj-pick" disabled={disabled} onClick={() => onPick(job)}><Name {...nameParts(job)} number={nameParts(job).number || (job.isTemp ? '' : String(job.jobRef ?? '').replace(/^#/, ''))} /><span className="oj-side"><span className="oj-chip">{where(job)}</span></span></button>;
+  return <button type="button" className="oj-card oj-pick" disabled={disabled} onClick={() => onPick(job)}><Name {...nameParts(job)} number={nameParts(job).number || (job.isTemp ? '' : String(job.jobRef ?? '').replace(/^#/, ''))} /><span className="oj-side"><span className="oj-chip">{where(job)}</span><span className="oj-btn go">This job</span></span></button>;
 }
 
 // Which job a visit is about. Jobs with a name like it come first; a person always picks, and nobody has to.
@@ -103,7 +103,7 @@ function PickJob({ visit, jobs, where, onPick }) {
   return (
     <div className="oj-which" role="group" aria-label="Which job is this?">
       <header><h3>Which job is this?</h3><button type="button" className="oj-btn" onClick={() => { setOpen(false); setTyped(''); }}>Close</button></header>
-      {maybe.length > 0 ? <><p className="oj-note">Maybe one of these. Tap the job.</p>{rows(maybe)}</> : <p className="oj-note">No job with a name like this.</p>}
+      {maybe.length > 0 ? <><p className="oj-note">Maybe one of these. Tap “This job”.</p>{rows(maybe)}</> : <p className="oj-note">No job with a name like this.</p>}
       <label className="oj-field"><span>Search all jobs, old ones too</span><input type="search" placeholder="Customer or number" value={typed} onChange={(e) => setTyped(e.target.value)} /></label>
       {rows(found.slice(0, MOST))}
       {found.length > MOST && <p className="oj-note">{found.length - MOST} more. Type more of the name.</p>}

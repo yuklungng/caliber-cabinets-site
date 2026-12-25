@@ -41,7 +41,7 @@ export const STATIONS = [
     { name: 'Frames Built', label: 'Face frames', na: NO_FACE_FRAMES, passed: true },
     { name: 'Boxes Built', label: 'Boxes' },
     { name: 'Doors Test Fitted', label: 'Doors fit', passed: true },
-    { name: 'Crown and Fillers', label: 'Crown and fillers', na: NO_CROWN, float: { from: 'cut', before: 'Loaded' }, passed: true },
+    { name: 'Crown and Fillers', label: 'Crown and fillers', na: NO_CROWN, float: { from: 'build', before: 'Loaded' }, passed: true },
   ] },
   { key: 'finish', label: 'Finish', short: 'Finish', detail: 'Sand, then paint or stain', steps: [
     { name: 'Doors and Drawers Sanded', label: 'Sand doors' },

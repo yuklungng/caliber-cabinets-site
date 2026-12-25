@@ -223,9 +223,14 @@ check('the touchscreen list leaves out invoices, deals, photos and who edited wh
   assert.doesNotMatch(out, /invoice|payment|deal|photo/i);
 });
 
-check('crown and fillers run beside the line: open from Cut, no gate for sanding, needed before loading', () => {
+check('crown and fillers run beside the line: open once Cut is done, no gate for sanding, needed before loading', () => {
   const job = live(on('Paperwork In Shop'), on('Materials Checked'));
-  assert.equal(step(job, 'Crown and Fillers').locked, false);
+  assert.equal(step(job, 'Crown and Fillers').locked, true);
+  assert.equal(step(job, 'Crown and Fillers').waitingName, 'Body Cut');
+  assert.ok(stepBlocked(job, 'Crown and Fillers', true));
+  const cut = live(on('Paperwork In Shop', 'Body Cut', 'Edge banded'), on('Materials Checked', 'CNC'));
+  assert.equal(step(cut, 'Crown and Fillers').locked, false);
+  assert.equal(stepBlocked(cut, 'Crown and Fillers', true), null);
   const built = live(on('Paperwork In Shop', 'Body Cut', 'Edge banded', 'Boxes Built'), on('CNC', 'Doors Test Fitted'));
   assert.equal(jobStations(built).current, 'finish');
   assert.equal(step(built, 'Doors and Drawers Sanded').locked, false);

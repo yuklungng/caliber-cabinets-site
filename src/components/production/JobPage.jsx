@@ -4,6 +4,7 @@ import { ORDER_LABELS, isInstalled, missingOf, nameParts, notSavedText, openInst
 import { FactIcon, StationIcon } from './shopIcons.jsx';
 import { todayIso } from './weekSchedule.js';
 import { Unsaved, newId, saveKeys } from './usePortalJobs.js';
+import { waitingValue } from './saveQueue.js';
 import './officeJobs.css';
 
 // One job on one page: dates, colors, what to order, people, punch list and return visits. Each field saves itself when it is
@@ -18,30 +19,26 @@ export function SaveState({ saver }) {
 
 export function NotSavedBar({ saver, nameOf }) {
   if (!saver.failed.length) return null;
+  // Pressing a button would leave the field first, and leaving it saves it: the bar would be gone before the button counts.
+  const stay = (e) => e.preventDefault();
   return (
     <div className="oj oj-notsaved"><div className="oj-alarm" role="alert">
       <span>! {notSavedText(saver.failed, nameOf)}</span>
-      <button type="button" className="oj-btn" onClick={saver.retry}>Try again</button>
-      <button type="button" className="oj-btn" onClick={saver.dismiss}>{saver.failed.length > 1 ? `Undo ${saver.failed.length} changes` : 'Undo my change'}</button>
+      <button type="button" className="oj-btn" onMouseDown={stay} onClick={saver.retry}>Try again</button>
+      <button type="button" className="oj-btn" onMouseDown={stay} onClick={saver.dismiss}>{saver.failed.length > 1 ? `Undo ${saver.failed.length} changes` : 'Undo my change'}</button>
     </div></div>
   );
 }
 
 /**
- * A text or date field that saves when it is left. What was typed stays in the field until it is saved, also when the page was
- * left and opened again in between (onSave.key finds it among the saves that failed).
+ * A text or date field that saves when it is left. draft: what is being typed. After that the change is among the unsaved ones
+ * (onSave.key), which the field shows until it is saved, also when the page was left and opened again in between.
  */
 export function Field({ label, value, onSave, type = 'text', lines, today, max = 300, className = '', placeholder }) {
-  const lost = useContext(Unsaved).find((f) => f.key === onSave.key);
-  const [draft, setDraft] = useState(() => (lost ? Object.values(lost.changes)[0] ?? '' : null));
-  const [failed, setFailed] = useState(Boolean(lost));
-  const saved = value ?? '';
-  if (failed && (draft === null || draft === saved)) { setFailed(false); setDraft(null); } // "Try again" saved it
-  const send = async (v) => {
-    const ok = await onSave(type === 'date' ? v || null : v);
-    setFailed(!ok);
-    if (ok) setDraft((d) => (d === v ? null : d)); // typed on while it was saving: keep that
-  };
+  const waiting = useContext(Unsaved).find((u) => u.key === onSave.key);
+  const [draft, setDraft] = useState(null);
+  const saved = waitingValue(waiting) ?? value ?? ''; // the newest change counts, so typing the old value again is a change too
+  const send = (v) => { setDraft(null); onSave(type === 'date' ? v || null : v); };
   const change = (v) => {
     setDraft(v);
     // A picked day is complete at once; a cleared or half-typed one waits until the field is left.
@@ -50,15 +47,15 @@ export function Field({ label, value, onSave, type = 'text', lines, today, max =
   const leave = () => {
     if (draft === null || (type === 'date' && draft === saved)) { setDraft(null); return; }
     const v = lines ? draft.trim() : draft.replace(/\s+/g, ' ').trim();
-    if (v === saved) setDraft(null); else if (type !== 'date' || v === '') { setDraft(v); send(v); }
+    if (v === saved) setDraft(null); else if (type !== 'date' || v === '') send(v);
   };
   const props = { value: draft ?? saved, placeholder, onChange: (e) => change(e.target.value), onBlur: leave };
   return (
-    <label className={`oj-field ${className}${failed && draft !== null ? ' bad' : ''}`}>
+    <label className={`oj-field ${className}${waiting?.failed ? ' bad' : ''}`}>
       <span>{label}</span>
       <span className="oj-with">
         {lines ? <textarea maxLength={max} {...props} /> : <input type={type} maxLength={type === 'date' ? undefined : max} {...props} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />}
-        {today && !(draft ?? saved) && <button type="button" className="oj-btn" onClick={() => { const t = todayIso(); setDraft(t); send(t); }}>Today</button>}
+        {today && !(draft ?? saved) && <button type="button" className="oj-btn" onClick={() => send(todayIso())}>Today</button>}
       </span>
     </label>
   );

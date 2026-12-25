@@ -12,6 +12,7 @@ import { shopMayCall } from '../api/_lib/auth.js';
 import { SHOP_ACTIONS } from '../api/_lib/production.js';
 import { WOOD, activeJobs, dueInfo, jobNeeds, jobStations, orderLines, orderSeen, orderState, stepBlocked } from '../src/components/production/shopStages.js';
 import { addressOf, findJobs, missingOf, notSavedText, officeSections, placesOf, shortDealName, suggestJobs } from '../src/components/production/jobRules.js';
+import { createQueue, dropVisit, placeItem, placeVisit, waitingValue, whoseChange } from '../src/components/production/saveQueue.js';
 
 delete process.env.HUBSPOT_ACCESS_TOKEN;
 let failed = 0;
@@ -707,6 +708,63 @@ await check('hardware: the shop\'s day for an evening photo, a second number, an
   const [job] = listOf([row(1, { steps: { ...row(1).steps, 'Doors Hinged': true } })]);
   assert.equal(missingOf(job, TODAY).some((m) => ['hardware', 'doors'].includes(m.key)), false);
   assert.equal(missingOf({ ...job, steps: { ...job.steps, 'Doors Hinged': false } }, TODAY).some((m) => m.key === 'doors'), true);
+});
+
+await check('saves: only the newest change of a field counts', async () => {
+  const db = {};
+  const q = createQueue();
+  const gate = () => { let open; const shut = new Promise((ok) => { open = ok; }); return { open, shut }; };
+  const change = (key, value, { fail = false, wait = null, ...more } = {}) => ({ key, label: key, changes: { [key]: value }, run: async () => { await wait; if (fail) throw new Error('No connection'); db[key] = value; }, ...more });
+  const failed = () => q.get().unsaved.filter((u) => u.failed).map((u) => u.key);
+  // OLD is slow and fails after NEW was typed; NEW is saved. Trying again must not bring OLD back.
+  const slow = gate();
+  const old = q.save(change('address', 'OLD', { fail: true, wait: slow.shut }));
+  const next = q.save(change('address', 'NEW'));
+  assert.equal(waitingValue(q.get().unsaved[0]), 'NEW');
+  slow.open();
+  assert.deepEqual([await old, await next], [false, true]);
+  assert.deepEqual([q.get().unsaved, q.get().pending], [[], 0]);
+  q.retry(); await q.idle();
+  assert.equal(db.address, 'NEW');
+  // A change that failed, and then the saved value again: that is the newest one.
+  await q.save(change('address', 'WRONG', { fail: true }));
+  assert.deepEqual([failed(), waitingValue(q.get().unsaved[0])], [['address'], 'WRONG']);
+  await q.save(change('address', 'NEW'));
+  assert.deepEqual([failed(), db.address], [[], 'NEW']);
+  // Giving up keeps what is still being saved. A cleared date shows as empty.
+  await q.save(change('phone', '1', { fail: true }));
+  const busy = gate();
+  const on = q.save(change('day', null, { wait: busy.shut }));
+  q.dismiss();
+  assert.deepEqual(q.get().unsaved.map((u) => [u.key, waitingValue(u)]), [['day', '']]);
+  busy.open(); await on;
+  assert.deepEqual([q.get().unsaved, db.day], [[], null]);
+  // Removing a visit also drops what could not be saved on it; another person starts with nothing.
+  await q.save(change('visit 1.who', 'x', { fail: true, visitId: '1' }));
+  await q.save(change('phone', '2', { fail: true }));
+  await q.save({ key: 'visit 1', label: 'v', run: async () => {}, clears: (u) => u.visitId === '1' });
+  assert.deepEqual(failed(), ['phone']);
+  q.forUser('a'); assert.deepEqual(failed(), ['phone']);
+  q.forUser('b'); assert.deepEqual(failed(), []);
+});
+
+await check('saves: an answer goes where the visit is now', () => {
+  const visit = { id: 'v', label: 'Dov', who: null, items: [] };
+  const job = (over) => ({ rowId: 'j', jobName: 'Fay', visits: [], punch: [], ...over });
+  const tied = { jobs: [job({ visits: [visit], punch: [{ id: 'i', visitId: 'v', text: 'a', done: false }] })], looseVisits: [] };
+  const free = { jobs: [job()], looseVisits: [visit] };
+  const a = placeVisit(tied, { id: 'v', who: 'Sam' }, null); // made when it had no job
+  assert.deepEqual([a.jobs[0].visits[0].who, a.looseVisits.length], ['Sam', 0]);
+  const b = placeVisit(free, { id: 'v', who: 'Sam' }, 'j'); // made when it was on the job
+  assert.deepEqual([b.looseVisits[0].who, b.jobs[0].visits.length], ['Sam', 0]);
+  assert.equal(placeVisit(free, { id: 'w' }, 'j').jobs[0].visits.length, 1);
+  assert.deepEqual(placeVisit(free, { id: 'w' }, null).looseVisits[1].items, []);
+  assert.deepEqual(placeItem(tied, { id: 'n', text: 'b' }, { visitId: 'v' }).jobs[0].punch.map((i) => i.id), ['i', 'n']);
+  assert.equal(placeItem(tied, { id: 'i', done: true }, { visitId: 'v' }).jobs[0].punch[0].done, true);
+  assert.deepEqual(placeItem(free, { id: 'n', text: 'b' }, { visitId: 'v' }).looseVisits[0].items.map((i) => i.id), ['n']);
+  assert.deepEqual([dropVisit(tied, 'v').jobs[0].visits, dropVisit(free, 'v').looseVisits], [[], []]);
+  const who = (data) => whoseChange(data, { visitId: 'v' }, (j) => j.jobName);
+  assert.deepEqual([who(tied), who(free), whoseChange(null, { who: 'Gil' })], ['Fay', 'Dov', 'Gil']);
 });
 
 await check('what was not saved: whose it is, and each reason once', () => {

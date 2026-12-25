@@ -4,6 +4,7 @@ import ShopView from './ShopView.jsx';
 import { NO_CROWN, NO_FACE_FRAMES } from './shopStages.js';
 import { officeSections, shortDealName, nameParts } from './jobRules.js';
 import usePortalJobs, { Unsaved } from './usePortalJobs.js';
+import { whoseChange } from './saveQueue.js';
 import OfficeJobs, { PunchImport } from './OfficeJobs.jsx';
 import JobPage, { NotSavedBar } from './JobPage.jsx';
 import VendorsView from './VendorsView.jsx';
@@ -895,11 +896,11 @@ export default function ProductionView() {
     try {
       for (;;) {
         await saves.current.idle();
-        const before = saves.current.count.current;
+        const before = saves.current.count();
         const r = await fetch('/api/admin-settings?resource=production&action=jobs', { headers: authHeaders() });
         if (!r.ok) throw new Error(`Status ${r.status}`);
         const d = await r.json();
-        if (before !== saves.current.count.current) continue;
+        if (before !== saves.current.count()) continue;
         setData(d); setError('');
         return;
       }
@@ -998,10 +999,7 @@ export default function ProductionView() {
   const page = setup && view === 'jobs' && pageId ? data.jobs.find((j) => j.id === pageId || j.rowId === pageId) : null;
   const listing = !setup || showAll || Boolean(searchQuery.trim()); // the full list, or the current work
   // Whose change a failed save was: the job's customer, or the name on a visit without a job.
-  const whoseSave = ({ rowId, visitId, who }) => {
-    const job = rowId && data?.jobs.find((j) => j.rowId === rowId);
-    return who ?? (job ? nameParts(job).who : data?.looseVisits?.find((v) => v.id === visitId)?.label);
-  };
+  const whoseSave = (change) => whoseChange(data, change, (job) => nameParts(job).who);
   const isFiltered = Boolean(searchQuery.trim()) || section !== 'all' || thisYear || dealFilter !== 'all';
 
   return (
@@ -1053,7 +1051,7 @@ export default function ProductionView() {
       {data && view === 'vendors' && <VendorsView />}
       {data && view === 'parts' && <PartsView jobs={data.jobs} orphans={data.orphanOrders ?? []} onOpenJob={openJob} />}
       {page && (
-        <Unsaved value={portal.saver.failed}><JobPage key={page.id} job={page} current={currentIds.has(page.id)} ops={portal.ops} saver={portal.saver} nameOf={whoseSave} datesKnown={!data.linkError} onBack={() => setPageId(null)}>
+        <Unsaved value={portal.saver.unsaved}><JobPage key={page.id} job={page} current={currentIds.has(page.id)} ops={portal.ops} saver={portal.saver} nameOf={whoseSave} datesKnown={!data.linkError} onBack={() => setPageId(null)}>
           <details className="oj-more" style={{ gridColumn: '1 / -1' }}>
             <summary>Deal, invoices, steps and hardware lists</summary>
             <div><JobRecord job={page} short onParts={(orderIdx, fn) => updateParts(page.id, orderIdx, fn)} onLinked={loadJobs} /></div>
@@ -1141,7 +1139,7 @@ export default function ProductionView() {
           </div>
 
           {!listing && (<>
-            <Unsaved value={portal.saver.failed}><OfficeJobs jobs={data.jobs} sections={sectionsNow} looseVisits={data.looseVisits ?? []} portal={portal} datesKnown={!data.linkError} onOpen={openPage}
+            <Unsaved value={portal.saver.unsaved}><OfficeJobs jobs={data.jobs} sections={sectionsNow} looseVisits={data.looseVisits ?? []} portal={portal} datesKnown={!data.linkError} onOpen={openPage}
               onStarted={(rowId) => setPageId(rowId)} /></Unsaved>
             <div className="oj" style={{ display: 'grid', gap: '10px' }}>
               <div><button type="button" className="oj-btn plain" onClick={() => setShowAll(true)}>Show all {data.jobs.length} jobs</button></div>

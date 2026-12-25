@@ -1,10 +1,12 @@
-import { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { applyItem, applyOrder } from './shopStages.js';
+import { createContext, useCallback, useEffect, useMemo, useState } from 'react';
+import { applyOrder } from './shopStages.js';
 import { goingBack } from './jobRules.js';
 import { authHeaders } from './captureLib.js';
+import { createQueue, dropItem, dropVisit, placeItem, placeVisit } from './saveQueue.js';
 
 // Saving for the office's job screens (api/_lib/productionPortal.js). Every field saves itself when it is changed. What could
-// not be saved is kept here, above the pages, so it still shows after someone has gone back to the list.
+// not be saved is kept outside the pages (saveQueue.js), so it is still there after going back to the list, or to another part
+// of the admin panel and back.
 
 const API = '/api/admin-settings?resource=production&action=';
 const TIMEOUT_MS = 20_000;
@@ -30,56 +32,30 @@ export const saveKeys = {
   order: (rowId, kind, field) => `${rowId}.${kind}.${field}`,
   visit: (id, field) => `visit ${id}.${field}`,
 };
-/** The saves that failed (saver.failed), for the fields. */
+/** The changes that are not saved yet (saver.unsaved), for the fields. */
 export const Unsaved = createContext([]);
 
-/** One save at a time, in order. state: { pending, failed: [{ key, label, rowId, visitId, who, error, run }], saved, resets }. */
+const queue = createQueue();
+const ask = (e) => { e.preventDefault(); e.returnValue = ''; };
+queue.subscribe(({ unsaved }) => { // closing the page would lose them, also from another part of the admin panel
+  if (unsaved.length) globalThis.addEventListener?.('beforeunload', ask); else globalThis.removeEventListener?.('beforeunload', ask);
+});
+const { save } = queue;
+// The page that is open now. A save can finish, or be tried again, after the page it was made on was closed.
+const screen = { set: null };
+const setData = (fn) => screen.set?.((d) => (d ? fn(d) : d));
+
 function useSaver() {
-  const [state, setState] = useState({ pending: 0, failed: [], saved: false, resets: 0 });
-  const chain = useRef(Promise.resolve());
-  const count = useRef(0);
-
-  const save = useCallback((job) => {
-    count.current += 1;
-    // A newer value for the same field takes the place of one that failed.
-    setState((s) => ({ ...s, pending: s.pending + 1, failed: s.failed.filter((f) => f.key !== job.key) }));
-    const turn = chain.current.then(async () => {
-      try {
-        await job.run();
-        setState((s) => ({ ...s, pending: s.pending - 1, saved: true }));
-        return true;
-      } catch (e) {
-        setState((s) => ({ ...s, pending: s.pending - 1, failed: [...s.failed.filter((f) => f.key !== job.key), { ...job, error: e.message }] }));
-        return false;
-      }
-    });
-    chain.current = turn;
-    return turn;
-  }, []);
-
-  const risky = state.pending > 0 || state.failed.length > 0;
-  useEffect(() => {
-    if (!risky) return undefined;
-    const ask = (e) => { e.preventDefault(); e.returnValue = ''; };
-    window.addEventListener('beforeunload', ask);
-    return () => window.removeEventListener('beforeunload', ask);
-  }, [risky]);
-
-  return {
-    ...state, save, count,
-    idle: useCallback(() => chain.current, []),
-    retry: () => state.failed.forEach(save),
-    // Gives up on what failed: the fields go back to what is saved.
-    dismiss: () => setState((s) => ({ ...s, failed: [], saved: false, resets: s.resets + 1 })),
-  };
+  const [state, setState] = useState(queue.get);
+  useEffect(() => { queue.forUser(sessionStorage.getItem('admin_user')); return queue.subscribe(setState); }, []);
+  const failed = useMemo(() => state.unsaved.filter((u) => u.failed), [state.unsaved]);
+  return { ...state, failed, save, count: queue.count, idle: queue.idle, retry: queue.retry, dismiss: queue.dismiss };
 }
 
-const put = (list, row) => (list.some((x) => x.id === row.id) ? list.map((x) => (x.id === row.id ? { ...x, ...row } : x)) : [...list, row]);
-
 /** data / setData: the answer of the jobs action. reload: reads it again. */
-export default function usePortalJobs({ setData, reload, enabled }) {
+export default function usePortalJobs({ setData: setHere, reload, enabled }) {
   const saver = useSaver();
-  const { save } = saver;
+  useEffect(() => { screen.set = setHere; return () => { if (screen.set === setHere) screen.set = null; }; }, [setHere]);
   const [ready, setReady] = useState({ deals: null, error: '' });
   const [starting, setStarting] = useState(null); // the deal being put in the shop
 
@@ -94,10 +70,6 @@ export default function usePortalJobs({ setData, reload, enabled }) {
 
   const ops = useMemo(() => {
     const onJob = (rowId, fn) => setData((d) => ({ ...d, jobs: d.jobs.map((j) => (j.rowId === rowId ? fn(j) : j)) }));
-    const onLoose = (fn) => setData((d) => ({ ...d, looseVisits: fn(d.looseVisits ?? []) }));
-    const visitsOf = (rowId, fn) => (rowId ? onJob(rowId, (j) => { const visits = fn(j.visits); return { ...j, visits, visit: goingBack(visits) }; }) : onLoose(fn));
-    const itemsOf = ({ rowId, visitId }, fn) => (rowId ? onJob(rowId, (j) => ({ ...j, punch: fn(j.punch) }))
-      : onLoose((l) => l.map((v) => (v.id === visitId ? { ...v, items: fn(v.items) } : v))));
     return {
       details: (job, changes, label) => save({
         key: saveKeys.details(job.rowId, Object.keys(changes).join()), changes, label, rowId: job.rowId,
@@ -118,7 +90,7 @@ export default function usePortalJobs({ setData, reload, enabled }) {
         key: saveKeys.visit(id, Object.keys(changes).join()), changes, label, rowId, visitId: id, ...(jobLabel ? { who: jobLabel } : {}),
         run: async () => {
           const d = await portalCall('visit-save', { id, ...(rowId ? { rowId } : {}), ...(jobLabel ? { jobLabel } : {}), changes });
-          visitsOf(rowId, (l) => put(l, rowId || l.some((v) => v.id === id) ? d.visit : { ...d.visit, items: [] }));
+          setData((all) => placeVisit(all, d.visit, rowId));
         },
       }),
       // The visit and its own list go to the job, or back to the visits without a job; what was added to the job itself stays there.
@@ -139,18 +111,24 @@ export default function usePortalJobs({ setData, reload, enabled }) {
           });
         },
       }),
-      removeVisit: (rowId, id) => save({ key: `visit ${id}`, label: 'Return visit', rowId, visitId: id, run: async () => { await portalCall('visit-save', { id, remove: true }); visitsOf(rowId, (l) => l.filter((v) => v.id !== id)); } }),
+      removeVisit: (rowId, id) => save({
+        key: `visit ${id}`, label: 'Return visit', rowId, visitId: id, clears: (u) => u.visitId === id || u.key.startsWith(`visit ${id}`),
+        run: async () => { await portalCall('visit-save', { id, remove: true }); setData((all) => dropVisit(all, id)); },
+      }),
       item: ({ rowId = null, visitId = null, id = newId(), text }) => save({
         key: `item ${id}`, label: text, rowId, visitId,
-        run: async () => { const d = await portalCall('item-save', { id, ...(rowId ? { rowId } : { visitId }), text }); itemsOf({ rowId, visitId }, (l) => put(l, d.item)); },
+        run: async () => { const d = await portalCall('item-save', { id, ...(rowId ? { rowId } : { visitId }), text }); setData((all) => placeItem(all, d.item, { rowId, visitId })); },
       }),
       tick: (place, item, done) => save({
         key: `tick ${item.id}`, label: item.text, ...place,
-        run: async () => { const d = await portalCall('item-tick', { id: item.id, done }); if (place.rowId) onJob(place.rowId, (j) => applyItem(j, d.item)); else itemsOf(place, (l) => put(l, d.item)); },
+        run: async () => { const d = await portalCall('item-tick', { id: item.id, done }); setData((all) => placeItem(all, d.item, place)); },
       }),
-      removeItem: (place, item) => save({ key: `item ${item.id}`, label: item.text, ...place, run: async () => { await portalCall('item-save', { id: item.id, remove: true }); itemsOf(place, (l) => l.filter((i) => i.id !== item.id)); } }),
+      removeItem: (place, item) => save({
+        key: `item ${item.id}`, label: item.text, ...place, clears: (u) => u.key === `tick ${item.id}`,
+        run: async () => { await portalCall('item-save', { id: item.id, remove: true }); setData((all) => dropItem(all, item.id)); },
+      }),
     };
-  }, [save, setData]);
+  }, []);
 
   /** Puts a deal in the shop. Resolves to the new job's rowId, or null when it could not (the reason is in `ready.error`). */
   async function start(deal) {

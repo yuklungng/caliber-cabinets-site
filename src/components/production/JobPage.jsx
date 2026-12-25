@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { jobStations, orderLines, orderState } from './shopStages.js';
 import { ORDER_LABELS, isInstalled, missingOf, nameParts, notSavedText, openInstall, showDay, stationOf } from './jobRules.js';
 import { FactIcon, StationIcon } from './shopIcons.jsx';
 import { todayIso } from './weekSchedule.js';
-import { newId } from './usePortalJobs.js';
+import { Unsaved, newId, saveKeys } from './usePortalJobs.js';
 import './officeJobs.css';
 
 // One job on one page: dates, colors, what to order, people, punch list and return visits. Each field saves itself when it is
@@ -22,15 +22,19 @@ export function NotSavedBar({ saver, nameOf }) {
     <div className="oj oj-notsaved"><div className="oj-alarm" role="alert">
       <span>! {notSavedText(saver.failed, nameOf)}</span>
       <button type="button" className="oj-btn" onClick={saver.retry}>Try again</button>
-      <button type="button" className="oj-btn" onClick={saver.dismiss}>Undo my change</button>
+      <button type="button" className="oj-btn" onClick={saver.dismiss}>{saver.failed.length > 1 ? `Undo ${saver.failed.length} changes` : 'Undo my change'}</button>
     </div></div>
   );
 }
 
-/** A text or date field that saves when it is left. What was typed stays in the field until it is saved. */
+/**
+ * A text or date field that saves when it is left. What was typed stays in the field until it is saved, also when the page was
+ * left and opened again in between (onSave.key finds it among the saves that failed).
+ */
 export function Field({ label, value, onSave, type = 'text', lines, today, max = 300, className = '', placeholder }) {
-  const [draft, setDraft] = useState(null);
-  const [failed, setFailed] = useState(false);
+  const lost = useContext(Unsaved).find((f) => f.key === onSave.key);
+  const [draft, setDraft] = useState(() => (lost ? Object.values(lost.changes)[0] ?? '' : null));
+  const [failed, setFailed] = useState(Boolean(lost));
   const saved = value ?? '';
   if (failed && (draft === null || draft === saved)) { setFailed(false); setDraft(null); } // "Try again" saved it
   const send = async (v) => {
@@ -71,7 +75,7 @@ function OrderLine({ job, line, ops, today }) {
   const here = line.here && !line.byTick;
   const state = orderState(line, today);
   const label = ORDER_LABELS[line.kind];
-  const save = (field, name) => (v) => ops.order(job, line.kind, { [field]: v }, `${label}, ${name}`);
+  const save = (field, name) => Object.assign((v) => ops.order(job, line.kind, { [field]: v }, `${label}, ${name}`), { key: saveKeys.order(job.rowId, line.kind, field) });
   return (
     <div className="oj-order">
       <header>
@@ -132,7 +136,7 @@ export function Items({ place, items, ops }) {
 
 export function Visit({ visit, rowId = null, ops, children }) {
   const [removing, setRemoving] = useState(false);
-  const save = (field, name) => (v) => ops.visit({ rowId, id: visit.id, changes: { [field]: v }, label: `Return visit, ${name}` });
+  const save = (field, name) => Object.assign((v) => ops.visit({ rowId, id: visit.id, changes: { [field]: v }, label: `Return visit, ${name}` }), { key: saveKeys.visit(visit.id, field) });
   const left = visit.done ? 0 : (visit.items ?? []).filter((i) => !i.done).length; // its own list; a job's list stays on the job
   return (
     <div className="oj-visit">
@@ -175,7 +179,7 @@ export default function JobPage({ job, current, ops, saver, nameOf, datesKnown, 
   const missing = current && !job.gone ? missingOf(job, today, { datesKnown }) : [];
   const date = (on, text) => (on ? showDay(on) : text || '');
   const [delivery, install] = [date(visit?.deliveryOn, visit?.deliveryText), date(visit?.installOn, visit?.installText)];
-  const save = (field, label) => (v) => ops.details(job, { [field]: v }, label);
+  const save = (field, label) => Object.assign((v) => ops.details(job, { [field]: v }, label), { key: saveKeys.details(job.rowId, field) });
   const visits = job.visits ?? [];
   const back = isInstalled(job);
   const bySelf = jobStations({ ...job, visit: null, punch: [{ done: true }] }).current === null;
@@ -199,7 +203,7 @@ export default function JobPage({ job, current, ops, saver, nameOf, datesKnown, 
       </div>
       {job.gone && <p className="oj-gone">This job is no longer on the sheet. What was kept here for it is below.</p>}
       <div className="oj-title">
-        <div><h2>{who}</h2><small>{[rooms, number && `# ${number}`].filter(Boolean).join(' · ')}</small></div>
+        <div><h2>{who}</h2><small>{[rooms, number && `#\u00a0${number}`].filter(Boolean).join(' · ')}</small></div>
         <div className="oj-row">
           {job.stage === 'ready' ? <><span className="oj-at">Ready to start</span><button type="button" className="oj-btn go" onClick={() => save('stage', 'Put in the shop')('shop')}>Put in the shop</button></>
             : job.gone ? <span className="oj-at">Not on the sheet</span>

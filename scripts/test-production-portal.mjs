@@ -713,9 +713,10 @@ await check('what was not saved: whose it is, and each reason once', () => {
   const f = (who, label, error = 'No connection') => ({ who, label, error });
   const text = (list) => notSavedText(list, (x) => x.who);
   assert.equal(text([f('Dov', 'Address')]), 'Not saved. Dov: Address. No connection.');
-  assert.equal(text([f('Dov', 'Address'), f('Fay', 'Phone')]), 'Not saved. Dov: Address; Fay: Phone. No connection.');
+  assert.equal(text([f('Dov', 'Address'), f('Fay', 'Phone')]), 'Not saved. Fay: Phone; Dov: Address. No connection.', 'the newest first');
   assert.equal(text([1, 2, 3, 4, 5, 6].map((n) => f('Dov', `Field ${n}`))), 'Not saved. Dov: 6 changes. No connection.');
-  assert.equal(text([f('A', 'x'), f('B', 'x'), f('C', 'x'), f(undefined, 'x')]), 'Not saved. A: x; B: x and 2 more. No connection.');
+  assert.equal(text([f('A', 'x'), f('B', 'x'), f('C', 'x'), f(undefined, 'x')]), 'Not saved. x; C: x and 2 more customers. No connection.');
+  assert.equal(text([f('Dov', 'New hinge.'), f('Dov', 'Address')]), 'Not saved. Dov: New hinge, Address. No connection.');
 });
 
 await check('small ones', () => {

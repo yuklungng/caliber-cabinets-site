@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { applyItem, applyOrder } from './shopStages.js';
 import { goingBack } from './jobRules.js';
 import { authHeaders } from './captureLib.js';
@@ -23,6 +23,15 @@ async function portalCall(action, body) {
 
 /** A new id made here, so that saving the same new line twice cannot add it twice. */
 export const newId = () => globalThis.crypto.randomUUID();
+
+/** The name of each save. A newer save of the same thing replaces a failed one, and a field finds its own failed value by it. */
+export const saveKeys = {
+  details: (rowId, field) => `${rowId}.${field}`,
+  order: (rowId, kind, field) => `${rowId}.${kind}.${field}`,
+  visit: (id, field) => `visit ${id}.${field}`,
+};
+/** The saves that failed (saver.failed), for the fields. */
+export const Unsaved = createContext([]);
 
 /** One save at a time, in order. state: { pending, failed: [{ key, label, rowId, visitId, who, error, run }], saved, resets }. */
 function useSaver() {
@@ -91,7 +100,7 @@ export default function usePortalJobs({ setData, reload, enabled }) {
       : onLoose((l) => l.map((v) => (v.id === visitId ? { ...v, items: fn(v.items) } : v))));
     return {
       details: (job, changes, label) => save({
-        key: `${job.rowId}.${Object.keys(changes).join()}`, label, rowId: job.rowId,
+        key: saveKeys.details(job.rowId, Object.keys(changes).join()), changes, label, rowId: job.rowId,
         run: async () => {
           await portalCall('job-details', { rowId: job.rowId, changes });
           const patch = Object.fromEntries(Object.entries(changes).map(([k, v]) => [k, v === '' ? null : v]));
@@ -102,11 +111,11 @@ export default function usePortalJobs({ setData, reload, enabled }) {
         },
       }),
       order: (job, kind, changes, label) => save({
-        key: `${job.rowId}.${kind}.${Object.keys(changes).join()}`, label, rowId: job.rowId,
+        key: saveKeys.order(job.rowId, kind, Object.keys(changes).join()), changes, label, rowId: job.rowId,
         run: async () => { const d = await portalCall('order-save', { rowId: job.rowId, kind, changes }); onJob(job.rowId, (j) => applyOrder(j, d.order)); },
       }),
       visit: ({ rowId = null, jobLabel = null, id = newId(), changes = {}, label = 'Return visit' }) => save({
-        key: `visit ${id}.${Object.keys(changes).join()}`, label, rowId, visitId: id, ...(jobLabel ? { who: jobLabel } : {}),
+        key: saveKeys.visit(id, Object.keys(changes).join()), changes, label, rowId, visitId: id, ...(jobLabel ? { who: jobLabel } : {}),
         run: async () => {
           const d = await portalCall('visit-save', { id, ...(rowId ? { rowId } : {}), ...(jobLabel ? { jobLabel } : {}), changes });
           visitsOf(rowId, (l) => put(l, rowId || l.some((v) => v.id === id) ? d.visit : { ...d.visit, items: [] }));

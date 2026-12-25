@@ -162,12 +162,13 @@ export function missingOf(job, today, { datesKnown = true } = {}) {
   return out.sort((a, b) => Number(Boolean(b.late)) - Number(Boolean(a.late)));
 }
 
-/** What could not be saved, in one short line: whose it is, what it was, and each reason once. nameOf(f) gives the customer. */
+/** What could not be saved, in one short line: whose it is (the newest first), what it was, and each reason once. nameOf(f) gives the customer. */
 export function notSavedText(failed, nameOf) {
+  const short = (t) => { const x = String(t).trim().replace(/\.+$/, ''); return x.length > 40 ? `${x.slice(0, 39).trim()}…` : x; };
   const byName = new Map();
-  for (const f of failed) { const who = nameOf(f) || ''; byName.set(who, [...(byName.get(who) ?? []), f.label]); }
-  const short = (t) => (String(t).length > 40 ? `${String(t).slice(0, 39).trim()}…` : t);
-  const groups = [...byName].map(([who, labels]) => (labels.length > 2 ? `${who ? `${who}: ` : ''}${labels.length} changes` : `${who ? `${who}: ` : ''}${labels.map(short).join(', ')}`));
-  const more = groups.length > 2 ? ` and ${groups.length - 2} more` : '';
+  for (const f of [...failed].reverse()) { const who = nameOf(f) || ''; byName.set(who, [f.label, ...(byName.get(who) ?? [])]); }
+  const groups = [...byName].map(([who, labels]) => `${who ? `${short(who)}: ` : ''}${labels.length > 2 ? `${labels.length} changes` : labels.map(short).join(', ')}`);
+  const rest = groups.length - 2;
+  const more = rest > 0 ? ` and ${rest} more customer${rest > 1 ? 's' : ''}` : '';
   return `Not saved. ${groups.slice(0, 2).join('; ')}${more}. ${[...new Set(failed.map((f) => String(f.error).replace(/\.$/, '')))].slice(0, 2).join('. ')}.`;
 }

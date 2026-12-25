@@ -55,6 +55,9 @@ button.oj-card:hover { border-color: var(--brand); }
 .oj-pick { border-color: #8b95a3; align-items: center; } .oj-pick .oj-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; } .oj-pick .oj-btn { display: inline-flex; align-items: center; justify-content: center; }
 .oj-tied { position: sticky; top: calc(var(--head) + 8px); z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 14px; border: 1px solid var(--good); border-radius: 12px; background: #eaf1ff; color: var(--good); font-weight: 600; } /* The yellow bar goes first: two bars at one height would cover each other's buttons. */
 .oj-notsaved ~ * .oj-tied { position: static; }
+/* A field reached with the keyboard stops below the bars, not behind them. */
+.oj-grid :is(input, textarea, button, summary) { scroll-margin-top: 130px; }
+.oj-stick:has(.oj-notsaved) ~ .oj-grid :is(input, textarea, button, summary), .oj-notsaved ~ * :is(input, textarea, button, summary) { scroll-margin-top: 290px; }
 .oj-tied > span { flex: 1 1 260px; overflow-wrap: anywhere; }
 .oj-visit { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: #f7f8fa; }
 .oj-more { border: 1px solid var(--line); border-radius: 12px; background: #fff; } .oj-more > summary { min-height: 48px; padding: 12px 16px; font-weight: 600; cursor: pointer; } .oj-more > div { padding: 0 16px 16px; display: grid; gap: 8px; }

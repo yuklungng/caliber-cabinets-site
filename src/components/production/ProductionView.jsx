@@ -3,7 +3,7 @@ import { addDays, jobTouchesYear, mondayOf, todayIso, weekDays } from './weekSch
 import ShopView from './ShopView.jsx';
 import { NO_CROWN, NO_FACE_FRAMES } from './shopStages.js';
 import { officeSections, shortDealName, nameParts } from './jobRules.js';
-import usePortalJobs from './usePortalJobs.js';
+import usePortalJobs, { Unsaved } from './usePortalJobs.js';
 import OfficeJobs, { PunchImport } from './OfficeJobs.jsx';
 import JobPage, { NotSavedBar } from './JobPage.jsx';
 import VendorsView from './VendorsView.jsx';
@@ -1053,12 +1053,12 @@ export default function ProductionView() {
       {data && view === 'vendors' && <VendorsView />}
       {data && view === 'parts' && <PartsView jobs={data.jobs} orphans={data.orphanOrders ?? []} onOpenJob={openJob} />}
       {page && (
-        <JobPage key={page.id} job={page} current={currentIds.has(page.id)} ops={portal.ops} saver={portal.saver} nameOf={whoseSave} datesKnown={!data.linkError} onBack={() => setPageId(null)}>
+        <Unsaved value={portal.saver.failed}><JobPage key={page.id} job={page} current={currentIds.has(page.id)} ops={portal.ops} saver={portal.saver} nameOf={whoseSave} datesKnown={!data.linkError} onBack={() => setPageId(null)}>
           <details className="oj-more" style={{ gridColumn: '1 / -1' }}>
             <summary>Deal, invoices, steps and hardware lists</summary>
             <div><JobRecord job={page} short onParts={(orderIdx, fn) => updateParts(page.id, orderIdx, fn)} onLinked={loadJobs} /></div>
           </details>
-        </JobPage>
+        </JobPage></Unsaved>
       )}
       {data && view === 'jobs' && !page && (
         <>
@@ -1141,8 +1141,8 @@ export default function ProductionView() {
           </div>
 
           {!listing && (<>
-            <OfficeJobs jobs={data.jobs} sections={sectionsNow} looseVisits={data.looseVisits ?? []} portal={portal} datesKnown={!data.linkError} onOpen={openPage}
-              onStarted={(rowId) => setPageId(rowId)} />
+            <Unsaved value={portal.saver.failed}><OfficeJobs jobs={data.jobs} sections={sectionsNow} looseVisits={data.looseVisits ?? []} portal={portal} datesKnown={!data.linkError} onOpen={openPage}
+              onStarted={(rowId) => setPageId(rowId)} /></Unsaved>
             <div className="oj" style={{ display: 'grid', gap: '10px' }}>
               <div><button type="button" className="oj-btn plain" onClick={() => setShowAll(true)}>Show all {data.jobs.length} jobs</button></div>
               <details className="oj-more"><summary>Google Sheets copies</summary><div><LoadSheets onLoaded={loadJobs} /><PunchImport portal={portal} onDone={loadJobs} /></div></details>

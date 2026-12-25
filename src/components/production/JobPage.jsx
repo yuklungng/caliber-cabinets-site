@@ -50,16 +50,25 @@ export function Field({ label, value, onSave, type = 'text', lines, today, max =
     unsavedWork.drafts += 1;
     return () => { unsavedWork.drafts -= 1; };
   }, [dirty]);
-  const send = (v) => { setDraft(null); setNote(''); onSave(type === 'date' ? v || null : v); };
+  const picked = useRef(null); // the timer of a day picked in the calendar
+  const unsent = useRef(null); // sends what is still in the field
+  const send = (v) => { clearTimeout(picked.current); unsent.current = null; setDraft(null); setNote(''); onSave(type === 'date' ? v || null : v); };
+  const tidy = (v) => (type === 'date' ? typedDay(v) : lines ? v.trim() : v.replace(/\s+/g, ' ').trim()); // null: not a day
+  useEffect(() => {
+    unsent.current = dirty ? () => { const v = tidy(draft); if (v !== null && v !== saved) send(v); } : null;
+  });
+  // The field can go away without being left first, such as on a phone. What was typed is saved then too.
+  useEffect(() => () => { clearTimeout(picked.current); unsent.current?.(); }, []);
   const change = (v) => {
     setDraft(v); setNote('');
-    // A day picked in the calendar is saved at once. While one is typed over another, every part makes a day that nobody chose,
+    clearTimeout(picked.current);
+    // A day picked in the calendar is saved after a second, so that looking for it with the arrow keys saves only the last. While one is typed over another, every part makes a day that nobody chose,
     // and so does turning the wheels on a phone: those wait until the field is left.
-    if (type === 'date' && !keyed.current && !globalThis.matchMedia?.('(pointer: coarse)').matches && typedDay(v) === v && v !== saved) send(v);
+    if (type === 'date' && !keyed.current && !globalThis.matchMedia?.('(pointer: coarse)').matches && typedDay(v) === v && v !== saved) picked.current = setTimeout(() => unsent.current?.(), 1000);
   };
   const leaveDay = (input) => {
     // The browser gives an unfinished day as an empty one. That must not take the saved day away.
-    if (input.validity.badInput) { input.value = saved; setDraft(null); setNote(saved ? 'That day was not complete. The old one is still here.' : 'That day was not complete. Type it again.'); return; }
+    if (input.validity.badInput) { input.value = saved; clearTimeout(picked.current); setDraft(null); setNote(saved ? 'That day was not complete. The old one is still here.' : 'That day was not complete. Type it again.'); return; }
     if (draft === null || draft === saved) { setDraft(null); return; }
     const v = draft && typedDay(draft);
     if (v === null) setNote('Not saved. Check the year.'); else if (v === saved) setDraft(null); else send(v);
@@ -67,7 +76,7 @@ export function Field({ label, value, onSave, type = 'text', lines, today, max =
   const leave = (e) => {
     if (type === 'date') { keyed.current = false; leaveDay(e.target); return; }
     if (draft === null) return;
-    const v = lines ? draft.trim() : draft.replace(/\s+/g, ' ').trim();
+    const v = tidy(draft);
     if (v === saved) setDraft(null); else send(v);
   };
   const props = { value: draft ?? saved, placeholder, onChange: (e) => change(e.target.value), onBlur: leave };

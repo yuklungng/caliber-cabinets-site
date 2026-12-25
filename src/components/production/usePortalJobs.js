@@ -24,7 +24,7 @@ async function portalCall(action, body) {
 /** A new id made here, so that saving the same new line twice cannot add it twice. */
 export const newId = () => globalThis.crypto.randomUUID();
 
-/** One save at a time, in order. state: { pending, failed: [{ key, label, error, run }], saved, resets }. */
+/** One save at a time, in order. state: { pending, failed: [{ key, label, rowId, visitId, who, error, run }], saved, resets }. */
 function useSaver() {
   const [state, setState] = useState({ pending: 0, failed: [], saved: false, resets: 0 });
   const chain = useRef(Promise.resolve());
@@ -91,7 +91,7 @@ export default function usePortalJobs({ setData, reload, enabled }) {
       : onLoose((l) => l.map((v) => (v.id === visitId ? { ...v, items: fn(v.items) } : v))));
     return {
       details: (job, changes, label) => save({
-        key: `${job.rowId}.${Object.keys(changes).join()}`, label,
+        key: `${job.rowId}.${Object.keys(changes).join()}`, label, rowId: job.rowId,
         run: async () => {
           await portalCall('job-details', { rowId: job.rowId, changes });
           const patch = Object.fromEntries(Object.entries(changes).map(([k, v]) => [k, v === '' ? null : v]));
@@ -102,11 +102,11 @@ export default function usePortalJobs({ setData, reload, enabled }) {
         },
       }),
       order: (job, kind, changes, label) => save({
-        key: `${job.rowId}.${kind}.${Object.keys(changes).join()}`, label,
+        key: `${job.rowId}.${kind}.${Object.keys(changes).join()}`, label, rowId: job.rowId,
         run: async () => { const d = await portalCall('order-save', { rowId: job.rowId, kind, changes }); onJob(job.rowId, (j) => applyOrder(j, d.order)); },
       }),
       visit: ({ rowId = null, jobLabel = null, id = newId(), changes = {}, label = 'Return visit' }) => save({
-        key: `visit ${id}.${Object.keys(changes).join()}`, label,
+        key: `visit ${id}.${Object.keys(changes).join()}`, label, rowId, visitId: id, ...(jobLabel ? { who: jobLabel } : {}),
         run: async () => {
           const d = await portalCall('visit-save', { id, ...(rowId ? { rowId } : {}), ...(jobLabel ? { jobLabel } : {}), changes });
           visitsOf(rowId, (l) => put(l, rowId || l.some((v) => v.id === id) ? d.visit : { ...d.visit, items: [] }));
@@ -130,16 +130,16 @@ export default function usePortalJobs({ setData, reload, enabled }) {
           });
         },
       }),
-      removeVisit: (rowId, id) => save({ key: `visit ${id}`, label: 'Return visit', run: async () => { await portalCall('visit-save', { id, remove: true }); visitsOf(rowId, (l) => l.filter((v) => v.id !== id)); } }),
+      removeVisit: (rowId, id) => save({ key: `visit ${id}`, label: 'Return visit', rowId, visitId: id, run: async () => { await portalCall('visit-save', { id, remove: true }); visitsOf(rowId, (l) => l.filter((v) => v.id !== id)); } }),
       item: ({ rowId = null, visitId = null, id = newId(), text }) => save({
-        key: `item ${id}`, label: text,
+        key: `item ${id}`, label: text, rowId, visitId,
         run: async () => { const d = await portalCall('item-save', { id, ...(rowId ? { rowId } : { visitId }), text }); itemsOf({ rowId, visitId }, (l) => put(l, d.item)); },
       }),
       tick: (place, item, done) => save({
-        key: `tick ${item.id}`, label: item.text,
+        key: `tick ${item.id}`, label: item.text, ...place,
         run: async () => { const d = await portalCall('item-tick', { id: item.id, done }); if (place.rowId) onJob(place.rowId, (j) => applyItem(j, d.item)); else itemsOf(place, (l) => put(l, d.item)); },
       }),
-      removeItem: (place, item) => save({ key: `item ${item.id}`, label: item.text, run: async () => { await portalCall('item-save', { id: item.id, remove: true }); itemsOf(place, (l) => l.filter((i) => i.id !== item.id)); } }),
+      removeItem: (place, item) => save({ key: `item ${item.id}`, label: item.text, ...place, run: async () => { await portalCall('item-save', { id: item.id, remove: true }); itemsOf(place, (l) => l.filter((i) => i.id !== item.id)); } }),
     };
   }, [save, setData]);
 

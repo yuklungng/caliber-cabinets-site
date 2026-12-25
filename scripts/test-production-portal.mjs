@@ -11,7 +11,7 @@ import { buildRecords } from '../api/_lib/productionSync.js';
 import { shopMayCall } from '../api/_lib/auth.js';
 import { SHOP_ACTIONS } from '../api/_lib/production.js';
 import { WOOD, activeJobs, dueInfo, jobNeeds, jobStations, orderLines, orderSeen, orderState, stepBlocked } from '../src/components/production/shopStages.js';
-import { addressOf, findJobs, missingOf, officeSections, placesOf, shortDealName, suggestJobs } from '../src/components/production/jobRules.js';
+import { addressOf, findJobs, missingOf, notSavedText, officeSections, placesOf, shortDealName, suggestJobs } from '../src/components/production/jobRules.js';
 
 delete process.env.HUBSPOT_ACCESS_TOKEN;
 let failed = 0;
@@ -707,6 +707,15 @@ await check('hardware: the shop\'s day for an evening photo, a second number, an
   const [job] = listOf([row(1, { steps: { ...row(1).steps, 'Doors Hinged': true } })]);
   assert.equal(missingOf(job, TODAY).some((m) => ['hardware', 'doors'].includes(m.key)), false);
   assert.equal(missingOf({ ...job, steps: { ...job.steps, 'Doors Hinged': false } }, TODAY).some((m) => m.key === 'doors'), true);
+});
+
+await check('what was not saved: whose it is, and each reason once', () => {
+  const f = (who, label, error = 'No connection') => ({ who, label, error });
+  const text = (list) => notSavedText(list, (x) => x.who);
+  assert.equal(text([f('Dov', 'Address')]), 'Not saved. Dov: Address. No connection.');
+  assert.equal(text([f('Dov', 'Address'), f('Fay', 'Phone')]), 'Not saved. Dov: Address; Fay: Phone. No connection.');
+  assert.equal(text([1, 2, 3, 4, 5, 6].map((n) => f('Dov', `Field ${n}`))), 'Not saved. Dov: 6 changes. No connection.');
+  assert.equal(text([f('A', 'x'), f('B', 'x'), f('C', 'x'), f(undefined, 'x')]), 'Not saved. A: x; B: x and 2 more. No connection.');
 });
 
 await check('small ones', () => {

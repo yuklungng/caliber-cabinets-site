@@ -30,7 +30,8 @@ button.oj-card:hover { border-color: var(--brand); }
 .oj-alarm > span { flex: 1 1 220px; overflow-wrap: anywhere; }
 
 /* One job. */
-.oj-top { position: sticky; top: var(--head); z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 8px; padding: 6px; border-radius: 12px; background: rgba(255, 255, 255, .92); }
+.oj-stick { position: sticky; top: var(--head); z-index: 5; margin: 0 0 8px; } .oj-stick .oj-notsaved { position: static; margin: 6px 0 0; }
+.oj-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px; border-radius: 12px; background: rgba(255, 255, 255, .92); }
 .oj-saved { min-height: 24px; font-weight: 600; color: var(--soft); } .oj-saved.ok { color: var(--good); }
 .oj-title { margin: 0 0 14px; display: grid; gap: 10px; } .oj-title h2 { font-size: 24px; overflow-wrap: anywhere; } .oj-title small { color: var(--soft); font-size: 15px; }
 .oj-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
@@ -52,7 +53,9 @@ button.oj-card:hover { border-color: var(--brand); }
 .oj-loose { display: grid; padding: 0 0 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; } .oj-loose > .oj-card { border-color: transparent; } .oj-loose > div { margin: 0 16px; }
 .oj-which { display: grid; gap: 10px; padding: 14px; border: 1px solid #8b95a3; border-radius: 12px; background: #f7f8fa; } .oj-which > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .oj-pick { border-color: #8b95a3; align-items: center; } .oj-pick .oj-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; } .oj-pick .oj-btn { display: inline-flex; align-items: center; justify-content: center; }
-.oj-tied { position: sticky; top: calc(var(--head) + 8px); z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 14px; border: 1px solid var(--good); border-radius: 12px; background: #eaf1ff; color: var(--good); font-weight: 600; } .oj-tied > span { flex: 1 1 260px; overflow-wrap: anywhere; }
+.oj-tied { position: sticky; top: calc(var(--head) + 8px); z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 14px; border: 1px solid var(--good); border-radius: 12px; background: #eaf1ff; color: var(--good); font-weight: 600; } /* The yellow bar goes first: two bars at one height would cover each other's buttons. */
+.oj-notsaved ~ * .oj-tied { position: static; }
+.oj-tied > span { flex: 1 1 260px; overflow-wrap: anywhere; }
 .oj-visit { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: #f7f8fa; }
 .oj-more { border: 1px solid var(--line); border-radius: 12px; background: #fff; } .oj-more > summary { min-height: 48px; padding: 12px 16px; font-weight: 600; cursor: pointer; } .oj-more > div { padding: 0 16px 16px; display: grid; gap: 8px; }
 
@@ -60,6 +63,6 @@ button.oj-card:hover { border-color: var(--brand); }
 
 @media (max-width: 700px) {
   .oj-grid, .oj-order .three { grid-template-columns: minmax(0, 1fr); }
-  .oj-card { grid-template-columns: minmax(0, 1fr); } .oj-side { justify-items: start; text-align: left; white-space: normal; } .oj-card .oj-btn.go { width: 100%; }
+  .oj-card { grid-template-columns: minmax(0, 1fr); } .oj-side { justify-items: start; text-align: left; white-space: normal; } .oj-card .oj-btn.go { width: 100%; } .oj-pick .oj-side { justify-content: flex-start; }
 }
 @media (max-width: 420px) { .oj-fields { grid-template-columns: minmax(0, 1fr); } }

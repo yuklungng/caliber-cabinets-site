@@ -161,3 +161,13 @@ export function missingOf(job, today, { datesKnown = true } = {}) {
   if (!job.address) out.push({ key: 'address', text: 'Address' });
   return out.sort((a, b) => Number(Boolean(b.late)) - Number(Boolean(a.late)));
 }
+
+/** What could not be saved, in one short line: whose it is, what it was, and each reason once. nameOf(f) gives the customer. */
+export function notSavedText(failed, nameOf) {
+  const byName = new Map();
+  for (const f of failed) { const who = nameOf(f) || ''; byName.set(who, [...(byName.get(who) ?? []), f.label]); }
+  const short = (t) => (String(t).length > 40 ? `${String(t).slice(0, 39).trim()}…` : t);
+  const groups = [...byName].map(([who, labels]) => (labels.length > 2 ? `${who ? `${who}: ` : ''}${labels.length} changes` : `${who ? `${who}: ` : ''}${labels.map(short).join(', ')}`));
+  const more = groups.length > 2 ? ` and ${groups.length - 2} more` : '';
+  return `Not saved. ${groups.slice(0, 2).join('; ')}${more}. ${[...new Set(failed.map((f) => String(f.error).replace(/\.$/, '')))].slice(0, 2).join('. ')}.`;
+}

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { jobStations, orderLines, orderState } from './shopStages.js';
-import { ORDER_LABELS, isInstalled, missingOf, nameParts, openInstall, showDay, stationOf } from './jobRules.js';
+import { ORDER_LABELS, isInstalled, missingOf, nameParts, notSavedText, openInstall, showDay, stationOf } from './jobRules.js';
 import { FactIcon, StationIcon } from './shopIcons.jsx';
 import { todayIso } from './weekSchedule.js';
 import { newId } from './usePortalJobs.js';
@@ -16,11 +16,11 @@ export function SaveState({ saver }) {
   return <span className="oj-saved ok" role="status">{saver.saved ? '✓ Saved' : ''}</span>;
 }
 
-export function NotSavedBar({ saver }) {
+export function NotSavedBar({ saver, nameOf }) {
   if (!saver.failed.length) return null;
   return (
     <div className="oj oj-notsaved"><div className="oj-alarm" role="alert">
-      <span>! Not saved: {saver.failed.map((f) => `${f.label} (${f.error})`).join(', ')}</span>
+      <span>! {notSavedText(saver.failed, nameOf)}</span>
       <button type="button" className="oj-btn" onClick={saver.retry}>Try again</button>
       <button type="button" className="oj-btn" onClick={saver.dismiss}>Undo my change</button>
     </div></div>
@@ -167,7 +167,7 @@ export function Missing({ list }) {
 const Fact = ({ label, children }) => (children ? <p><span className="oj-note">{label}: </span>{children}</p> : null);
 
 /** current: the job is being worked on. An old job is shown to read; only its punch list and visits can be added to. */
-export default function JobPage({ job, current, ops, saver, datesKnown, onBack, children }) {
+export default function JobPage({ job, current, ops, saver, nameOf, datesKnown, onBack, children }) {
   const today = todayIso();
   const { who, rooms, number } = nameParts(job);
   const at = stationOf(job);
@@ -193,7 +193,10 @@ export default function JobPage({ job, current, ops, saver, datesKnown, onBack, 
   );
   return (
     <div className="oj">
-      <div className="oj-top"><button type="button" className="oj-btn" onClick={onBack}>‹ Back</button><SaveState saver={saver} /></div>
+      <div className="oj-stick">
+        <div className="oj-top"><button type="button" className="oj-btn" onClick={onBack}>‹ Back</button><SaveState saver={saver} /></div>
+        <NotSavedBar saver={saver} nameOf={nameOf} />
+      </div>
       {job.gone && <p className="oj-gone">This job is no longer on the sheet. What was kept here for it is below.</p>}
       <div className="oj-title">
         <div><h2>{who}</h2><small>{[rooms, number && `# ${number}`].filter(Boolean).join(' · ')}</small></div>

@@ -231,6 +231,12 @@ check('crown and fillers run beside the line: open once Cut is done, no gate for
   const cut = live(on('Paperwork In Shop', 'Body Cut', 'Edge banded'), on('Materials Checked', 'CNC'));
   assert.equal(step(cut, 'Crown and Fillers').locked, false);
   assert.equal(stepBlocked(cut, 'Crown and Fillers', true), null);
+  // Ticked before the rule changed: it does not make CNC count as done.
+  for (const early of ['Crown and Fillers', 'Crown and Fillers N/A']) {
+    const old = live(on('Paperwork In Shop', 'Body Cut', 'Edge banded'), on('Materials Checked', early));
+    assert.equal(jobStations(old).current, 'cut');
+    assert.equal(step(old, 'CNC').done, false);
+  }
   const built = live(on('Paperwork In Shop', 'Body Cut', 'Edge banded', 'Boxes Built'), on('CNC', 'Doors Test Fitted'));
   assert.equal(jobStations(built).current, 'finish');
   assert.equal(step(built, 'Doors and Drawers Sanded').locked, false);

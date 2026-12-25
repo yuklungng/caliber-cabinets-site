@@ -24,7 +24,7 @@ export const ORDERING_STEPS = ['Edge Band Ordered'];
 //   skips: […]   earlier steps this one does not wait for; ticking it counts them as done
 //   na: '…'      the tick that means "this job has none of these"; it counts as the step being done
 //   order: '…'   the order line (see orderState) that says the same thing: once it is here, or not needed, the step is done
-//   passed: true if it was never ticked but a step that comes after it was, it counts as done. For the steps the sheet
+//   passed: true if it was never ticked but a step that comes after it was (not a float one), it counts as done. For the steps the sheet
 //                does not have, so jobs already on the floor stay where they are; and for face frames, which most jobs
 //                do not have and the sheet has no way to say so.
 export const STATIONS = [
@@ -154,7 +154,7 @@ export function jobStations(job) {
     return { si, i, def, name: hit.name, na, ticked: (hit.done || !!na?.on) && !(def.name === PUNCH_DONE && left) };
   })).filter(Boolean);
   for (const a of all) {
-    a.passed = !a.ticked && ((!!a.def.passed && all.some((b) => b.ticked && comesAfter(b, a))) || (!!a.def.order && orderIn(job, a.def.order))
+    a.passed = !a.ticked && ((!!a.def.passed && all.some((b) => b.ticked && !b.def.float && comesAfter(b, a))) || (!!a.def.order && orderIn(job, a.def.order))
       // Called back to a job that was already installed: only its punch list is left.
       || (installed && back && (!left || a.def.name !== PUNCH_DONE)));
   }

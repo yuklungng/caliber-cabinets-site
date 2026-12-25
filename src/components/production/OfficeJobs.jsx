@@ -11,7 +11,7 @@ import './officeJobs.css';
 // found with the search box above.
 
 function Name({ who, rooms, number }) {
-  return <span className="oj-name"><strong>{who}</strong><small>{[rooms, number && `# ${number}`].filter(Boolean).join(' · ')}</small></span>;
+  return <span className="oj-name"><strong>{who}</strong><small>{[rooms, number && `#\u00a0${number}`].filter(Boolean).join(' · ')}</small></span>;
 }
 
 const Leaves = ({ delivery, install }) => {

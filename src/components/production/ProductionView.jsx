@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { addDays, jobTouchesYear, mondayOf, todayIso, weekDays } from './weekSchedule.js';
 import ShopView from './ShopView.jsx';
 import { NO_CROWN, NO_FACE_FRAMES } from './shopStages.js';
-import { officeSections, shortDealName } from './jobRules.js';
+import { officeSections, shortDealName, nameParts } from './jobRules.js';
 import usePortalJobs from './usePortalJobs.js';
 import OfficeJobs, { PunchImport } from './OfficeJobs.jsx';
 import JobPage, { NotSavedBar } from './JobPage.jsx';
@@ -997,6 +997,11 @@ export default function ProductionView() {
   const sortLabel = SORT_OPTIONS.find((o) => o.key === sortKey)?.label ?? 'Sort';
   const page = setup && view === 'jobs' && pageId ? data.jobs.find((j) => j.id === pageId || j.rowId === pageId) : null;
   const listing = !setup || showAll || Boolean(searchQuery.trim()); // the full list, or the current work
+  // Whose change a failed save was: the job's customer, or the name on a visit without a job.
+  const whoseSave = ({ rowId, visitId, who }) => {
+    const job = rowId && data?.jobs.find((j) => j.rowId === rowId);
+    return who ?? (job ? nameParts(job).who : data?.looseVisits?.find((v) => v.id === visitId)?.label);
+  };
   const isFiltered = Boolean(searchQuery.trim()) || section !== 'all' || thisYear || dealFilter !== 'all';
 
   return (
@@ -1009,7 +1014,8 @@ export default function ProductionView() {
           ))}
         </div>
       </div>
-      <NotSavedBar saver={portal.saver} />
+      {/* A job page shows it under its own Back button. */}
+      {!(page && mode === 'office' && !capturing) && <NotSavedBar saver={portal.saver} nameOf={whoseSave} />}
       {mode === 'shop' && <p style={{ margin: '0 0 12px', textAlign: 'right' }}><a href="/shop" style={{ color: '#78350f', fontSize: '15px', fontWeight: 600 }}>Open the shop touchscreen page</a></p>}
       {error && <p style={{ color: '#b91c1c' }}>Could not load jobs: {error}</p>}
       {!data && !error && <p style={{ color: '#6b7280', fontSize: '17px' }}>{'Loading jobs…'}</p>}
@@ -1047,7 +1053,7 @@ export default function ProductionView() {
       {data && view === 'vendors' && <VendorsView />}
       {data && view === 'parts' && <PartsView jobs={data.jobs} orphans={data.orphanOrders ?? []} onOpenJob={openJob} />}
       {page && (
-        <JobPage key={page.id} job={page} current={currentIds.has(page.id)} ops={portal.ops} saver={portal.saver} datesKnown={!data.linkError} onBack={() => setPageId(null)}>
+        <JobPage key={page.id} job={page} current={currentIds.has(page.id)} ops={portal.ops} saver={portal.saver} nameOf={whoseSave} datesKnown={!data.linkError} onBack={() => setPageId(null)}>
           <details className="oj-more" style={{ gridColumn: '1 / -1' }}>
             <summary>Deal, invoices, steps and hardware lists</summary>
             <div><JobRecord job={page} short onParts={(orderIdx, fn) => updateParts(page.id, orderIdx, fn)} onLinked={loadJobs} /></div>

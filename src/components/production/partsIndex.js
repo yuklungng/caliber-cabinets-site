@@ -4,6 +4,8 @@
 // The hardware sheet stopped recording received dates in 2021, so "not received" cannot be read as
 // "still on order". The tab says "receipt not recorded" instead of guessing.
 
+import { refText } from './jobRules.js';
+
 /**
  * One entry per hardware order, carrying its job. orphans: orders that match no job (from the API); they get
  * jobId null and their own label, so the screen shows them without a link.
@@ -22,7 +24,7 @@ export function flattenOrders(jobs, orphans = []) {
       out.push({
         key: `${j.id}:${o.id ?? i}`,
         jobId: j.id,
-        jobName: j.name || j.jobRef,
+        jobName: j.name || refText(j.jobRef),
         jobRef: j.jobRef,
         orderedOn: o.orderedOn ?? null,
         orderedText: o.orderedText ?? null,
@@ -41,7 +43,7 @@ export function flattenOrders(jobs, orphans = []) {
     out.push({
       key: `orphan:${o.id ?? i}`,
       jobId: null,
-      jobName: o.label || o.jobRef,
+      jobName: /^P-/.test(o.label || o.jobRef) ? 'A job that was taken off' : o.label || o.jobRef,
       jobRef: o.jobRef,
       orderedOn: o.orderedOn ?? null,
       orderedText: o.orderedText ?? null,

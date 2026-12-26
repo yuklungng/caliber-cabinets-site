@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { addDays, jobTouchesYear, mondayOf, todayIso, weekDays } from './weekSchedule.js';
 import ShopView from './ShopView.jsx';
 import { NO_CROWN, NO_FACE_FRAMES } from './shopStages.js';
-import { officeSections, shortDealName, nameParts } from './jobRules.js';
+import { officeSections, refText, shortDealName, nameParts } from './jobRules.js';
 import usePortalJobs, { Unsaved } from './usePortalJobs.js';
 import { whoseChange } from './saveQueue.js';
 import OfficeJobs, { PunchImport } from './OfficeJobs.jsx';
@@ -147,7 +147,7 @@ function RefBadge({ job }) {
         background: job.isTemp && !job.primaryInvoice ? '#fef3c7' : '#e5e7eb', color: job.isTemp && !job.primaryInvoice ? '#92400e' : '#374151',
       }}
     >
-      {job.primaryInvoice ? `#${job.primaryInvoice}` : job.jobRef}{job.invoices?.length > 1 ? ` +${job.invoices.length - 1}` : ''}
+      {job.primaryInvoice ? `#${job.primaryInvoice}` : refText(job.jobRef)}{job.invoices?.length > 1 ? ` +${job.invoices.length - 1}` : ''}
     </span>
   );
 }
@@ -282,7 +282,7 @@ function WeekView({ jobs, onOpenJob }) {
         <button type="button" onClick={() => setStart(thisMonday)} disabled={start === thisMonday} style={{ ...controlStyle, opacity: start === thisMonday ? 0.5 : 1 }}>This week</button>
       </div>
       <p style={{ margin: '0 0 12px', fontSize: '13px', color: '#9ca3af' }}>
-        {total} scheduled. Only rows with a real date on the Install Schedule sheet show here; rows with free text such as "TBD" are in the job lists.
+        {total} scheduled. Only jobs with a delivery or install day show here. The others are in the job lists.
       </p>
       <div style={{ display: 'grid', gap: '8px' }}>
         {days.map((d) => {
@@ -306,7 +306,7 @@ function WeekView({ jobs, onOpenJob }) {
                     <span style={{ fontSize: '14px', color: '#111827', wordBreak: 'break-word' }}>
                       <strong>{it.kind}</strong> · {it.jobName}
                     </span>
-                    <RefBadge job={{ jobRef: it.jobRef, isTemp: it.isTemp }} />
+                    <RefBadge job={{ jobRef: it.jobRef, isTemp: it.isTemp, primaryInvoice: it.primaryInvoice }} />
                   </div>
                   {(it.details || it.confirmed || it.completed) && (
                     <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '2px' }}>
@@ -400,6 +400,9 @@ function DealPicker({ onPick, onCancel, busy }) {
   );
 }
 
+// A job added by hand in the portal, not made from a deal.
+const isTypedIn = (job) => job.origin === 'portal' && !job.dealId;
+
 // The job's HubSpot deal and its payment status. Links are saved to dev_job_links only.
 function DealPanel({ job, onLinked }) {
   const link = job.link ?? { state: 'unlinked' };
@@ -440,7 +443,7 @@ function DealPanel({ job, onLinked }) {
           {!picking && (
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
               <button type="button" style={smallBtn} disabled={busy} onClick={() => setPicking(true)}>Change deal</button>
-              <button type="button" style={smallBtn} disabled={busy} onClick={() => decide('unlink', link, link.basis)}>Unlink</button>
+              <button type="button" style={smallBtn} disabled={busy} onClick={() => decide('unlink', link, link.basis)}>{isTypedIn(job) ? 'Not this one' : 'Unlink'}</button>
             </div>
           )}
         </>
@@ -451,7 +454,7 @@ function DealPanel({ job, onLinked }) {
             <span style={{ fontSize: '11px', padding: '2px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', marginRight: '6px' }}>Suggested</span>
             {dealLine(link)}
           </div>
-          <div style={{ fontSize: '12px', color: '#6b7280' }}>The job number matches this deal&apos;s invoice in Financial Management.</div>
+          <div style={{ fontSize: '12px', color: '#6b7280' }}>{job.isTemp ? 'An invoice number on this job' : 'The job number'} matches this deal&apos;s invoice in Financial Management.</div>
           <StageChips stages={link.stages} />
           {!picking && (
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -489,10 +492,11 @@ function InvoicesPanel({ job, onChanged }) {
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [ask, setAsk] = useState(null); // the number is an invoice of a deal: { text, deal, body }
 
   async function edit(body) {
     setBusy(true);
-    setErr('');
+    setErr(''); setAsk(null);
     try {
       const r = await fetch('/api/admin-settings?resource=production&action=invoice-edit', {
         method: 'POST',
@@ -500,6 +504,7 @@ function InvoicesPanel({ job, onChanged }) {
         body: JSON.stringify({ jobRef: job.jobRef, ...body }),
       });
       const d = await r.json().catch(() => ({}));
+      if (d.deal) { setAsk({ text: d.error, deal: d.deal, body }); return; }
       if (!r.ok) throw new Error(d.error || `Status ${r.status}`);
       setTyped('');
       await onChanged();
@@ -511,6 +516,7 @@ function InvoicesPanel({ job, onChanged }) {
   }
 
   const several = invoices.length > 1;
+  const wrong = !several && job.isTemp && isTypedIn(job) ? invoices[0] : null; // its only number, given later, can be taken off again
   const toAdd = suggestions.filter((s) => ticked.has(s.number)).map((s) => s.number);
   return (
     <div style={{ borderTop: '1px solid #f3f4f6', paddingTop: '6px', display: 'grid', gap: '6px' }}>
@@ -539,6 +545,9 @@ function InvoicesPanel({ job, onChanged }) {
           </div>
         </details>
       )}
+      {wrong && <div style={{ display: 'flex', gap: '6px', alignItems: 'center', fontSize: '13px', color: '#374151' }}>
+        <strong>#{wrong.number}</strong><button type="button" style={smallBtn} disabled={busy} aria-label={`Remove #${wrong.number}`} onClick={() => edit({ op: 'remove', number: wrong.number })}>Remove</button>
+      </div>}
       {suggestions.length > 0 && (
         <div style={{ border: '1px solid #fde68a', background: '#fffbeb', borderRadius: '6px', padding: '6px 8px', display: 'grid', gap: '4px' }}>
           <div style={{ fontSize: '12px', color: '#92400e' }}>Other invoices on this deal. Tick the ones that are part of this job:</div>
@@ -570,11 +579,16 @@ function InvoicesPanel({ job, onChanged }) {
       >
         <input
           type="text" inputMode="numeric" placeholder="Add invoice #" value={typed}
-          onChange={(e) => setTyped(e.target.value)} style={{ ...fieldStyle, width: '130px' }} aria-label="Add an invoice number to this job"
+          onChange={(e) => { setTyped(e.target.value); setAsk(null); }} style={{ ...fieldStyle, width: '130px' }} aria-label="Add an invoice number to this job"
         />
         <button type="submit" style={smallBtn} disabled={busy || !typed.trim()}>Add</button>
       </form>
-      {err && <div style={{ fontSize: '12px', color: '#b91c1c' }}>{err}</div>}
+      {ask && <div role="alert" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', fontSize: '13px', color: '#111827', border: '1px solid #fde68a', background: '#fffbeb', borderRadius: '6px', padding: '8px' }}>
+        <span>{ask.text}. Is this that job?</span>
+        <button type="button" style={{ ...smallBtn, background: '#78350f', color: '#fff', borderColor: '#78350f' }} disabled={busy} onClick={() => edit({ ...ask.body, isDeal: ask.deal.id })}>Yes, that job</button>
+        <button type="button" style={smallBtn} disabled={busy} onClick={() => { setAsk(null); setTyped(''); }}>No</button>
+      </div>}
+      {err && <div role="alert" style={{ fontSize: '12px', color: '#b91c1c' }}>{err}</div>}
     </div>
   );
 }
@@ -660,7 +674,7 @@ function JobCard({ job, open, onToggle, onParts, onLinked, onPage }) {
         style={{ display: 'block', width: '100%', textAlign: 'left', background: 'none', border: 0, padding: '12px 14px', cursor: 'pointer', minHeight: '44px' }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'baseline' }}>
-          <strong style={{ fontSize: '15px', color: '#111827', wordBreak: 'break-word' }}>{job.name || job.jobRef}</strong>
+          <strong style={{ fontSize: '15px', color: '#111827', wordBreak: 'break-word' }}>{job.name || refText(job.jobRef)}</strong>
           <RefBadge job={job} />
         </div>
         <div style={{ margin: '8px 0 4px' }}><Progress done={job.stepsDone} total={job.stepsTotal} /></div>
@@ -931,7 +945,7 @@ export default function ProductionView() {
       (section === 'all' || sectionLabel(j.section) === section)
       && (!thisYear || jobTouchesYear(j, year))
       && (dealFilter === 'all' || (j.link?.state ?? 'unlinked') === dealFilter)
-      && (!q || `${j.name} ${j.jobRef} ${invoiceText(j)} ${sectionLabel(j.section)}`.toLowerCase().includes(q))
+      && (!q || `${j.name} ${refText(j.jobRef)} ${invoiceText(j)} ${sectionLabel(j.section)}`.toLowerCase().includes(q))
     ));
   }, [ordered, searchQuery, section, thisYear, year, dealFilter]);
 
@@ -946,11 +960,11 @@ export default function ProductionView() {
   const suggestions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
-    return ordered.filter((j) => `${j.name} ${j.jobRef} ${invoiceText(j)}`.toLowerCase().includes(q)).slice(0, 6);
+    return ordered.filter((j) => `${j.name} ${refText(j.jobRef)} ${invoiceText(j)}`.toLowerCase().includes(q)).slice(0, 6);
   }, [ordered, searchQuery]);
 
   function selectSuggestion(job) {
-    setSearchQuery(job.name || job.jobRef);
+    setSearchQuery(job.name || refText(job.jobRef));
     openJob(job.id);
   }
 
@@ -1051,10 +1065,10 @@ export default function ProductionView() {
       {data && view === 'vendors' && <VendorsView />}
       {data && view === 'parts' && <PartsView jobs={data.jobs} orphans={data.orphanOrders ?? []} onOpenJob={openJob} />}
       {page && (
-        <Unsaved value={portal.saver}><JobPage key={page.id} job={page} current={currentIds.has(page.id)} ops={portal.ops} saver={portal.saver} nameOf={whoseSave} datesKnown={!data.linkError} onBack={() => setPageId(null)}>
-          <details className="oj-more" style={{ gridColumn: '1 / -1' }}>
+        <Unsaved value={portal.saver}><JobPage key={page.id} job={page} current={currentIds.has(page.id)} ops={portal.ops} saver={portal.saver} takeOff={portal.takeOff} nameOf={whoseSave} datesKnown={!data.linkError} onBack={() => setPageId(null)}>
+          <details className="oj-more" style={{ gridColumn: '1 / -1' }} open={isTypedIn(page) && page.hasDeal === true}>
             <summary>Deal, invoices, steps and hardware lists</summary>
-            <div><JobRecord job={page} short onParts={(orderIdx, fn) => updateParts(page.id, orderIdx, fn)} onLinked={loadJobs} /></div>
+            <div><JobRecord job={page} short onParts={(orderIdx, fn) => updateParts(page.id, orderIdx, fn)} onLinked={() => Promise.all([loadJobs(), portal.loadReady()])} /></div>
           </details>
         </JobPage></Unsaved>
       )}
@@ -1116,7 +1130,7 @@ export default function ProductionView() {
                       style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '100%', textAlign: 'left', padding: '10px 14px', border: 0, borderBottom: '1px solid #f3f4f6', background: '#fff', cursor: 'pointer' }}
                     >
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: '13px', fontWeight: '600', color: '#111827', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{job.name || job.jobRef}</div>
+                        <div style={{ fontSize: '13px', fontWeight: '600', color: '#111827', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{job.name || refText(job.jobRef)}</div>
                         <div style={{ fontSize: '12px', color: '#9ca3af', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sectionLabel(job.section)}</div>
                       </div>
                       <RefBadge job={job} />
@@ -1140,7 +1154,7 @@ export default function ProductionView() {
 
           {!listing && (<>
             <Unsaved value={portal.saver}><OfficeJobs jobs={data.jobs} sections={sectionsNow} looseVisits={data.looseVisits ?? []} portal={portal} datesKnown={!data.linkError} onOpen={openPage}
-              onStarted={(rowId) => setPageId(rowId)} /></Unsaved>
+              onStarted={openPage} /></Unsaved>
             <div className="oj" style={{ display: 'grid', gap: '10px' }}>
               <div><button type="button" className="oj-btn plain" onClick={() => setShowAll(true)}>Show all {data.jobs.length} jobs</button></div>
               <details className="oj-more"><summary>Google Sheets copies</summary><div><LoadSheets onLoaded={loadJobs} /><PunchImport portal={portal} onDone={loadJobs} /></div></details>

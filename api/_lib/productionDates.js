@@ -7,7 +7,11 @@
  *   2. a deal holding one of the job's invoice numbers, the job's own number first
  *   3. for a job in the shop now: the deal of the same QuickBooks customer, when that customer has exactly one. An invoice
  *      that was voided and billed again keeps its old number on the sheet.
- * A deal someone marked "not this one" is never used.
+ * A deal someone marked "not this one" is never used. Rule 3 is not for a job typed in by hand: a repair for an old customer is
+ * not that customer's one deal, and taking it for that would hide the deal from "Ready to start".
+ *
+ * A job typed in by hand has its own days (dev_install_events under the job's id). They win over the schedule sheet too, and
+ * Financial wins over them, each day by itself.
  */
 import { DEAL_SYSTEM } from './productionLinks.js';
 import { readAll } from './productionJobs.js';
@@ -17,7 +21,8 @@ export const DATE_COLS = 'hubspot_deal_id, room, qb_invoice_number, delivery_dat
 /** The numbers a job is known by: its own first, then the others in its name ("# 7001 / 7002 - Name") and those added to it. */
 export function jobNumbers(job, invoiceRows = []) {
   const own = job.isTemp ? [] : [String(job.jobRef).replace(/^#/, '')];
-  const head = /^[\s#\d/&,-]+/.exec(job.name ?? '')?.[0] ?? '';
+  // The portal writes "# 7001 / 7002 - Name", and the name may start with a number itself.
+  const head = (job.origin === 'portal' ? /^# ?[\d /]+(?= - )/ : /^[\s#\d/&,-]+/).exec(job.name ?? '')?.[0] ?? '';
   const added = invoiceRows.filter((r) => r.job_ref === job.jobRef && !r.removed_at).map((r) => String(r.invoice_number));
   return [...new Set([...own, ...added, ...(head.match(/\d{3,6}/g) ?? [])])];
 }
@@ -53,7 +58,7 @@ export function dealsOfJobs(jobs, { dealsOf, links = [], invoiceRows = [], custo
       .sort((a, b) => String(b.decided_at ?? '').localeCompare(String(a.decided_at ?? '')))[0]?.external_id ?? null;
     if (!deal && job.dealId && !refused.has(job.dealId)) deal = job.dealId;
     for (const n of deal ? [] : numbers) { deal = only([n]); if (deal) break; }
-    if (!deal && job.inShop === true && !job.isTemp) deal = only(customerInvoices.get(numbers[0]) ?? []);
+    if (!deal && job.inShop === true && !job.isTemp && job.origin !== 'portal') deal = only(customerInvoices.get(numbers[0]) ?? []);
     if (deal) out.set(job.id ?? job.jobRef, deal);
   }
   return out;
@@ -89,20 +94,27 @@ export function financeDates(jobs, { schedule, links = [], invoiceRows = [], cus
 
 /**
  * The jobs with those dates on their next open visit. Other open rows keep a date only when it is later: a phased job still
- * shows its next visit, and a date the office has replaced does not come back. A job whose visits are all completed is left alone.
+ * shows its next visit, and a date the office has replaced does not come back. A job whose visits are all completed is left alone,
+ * but not one typed in by hand that is not finished: there the completed row is of earlier work under the same number.
+ * finance and typed: where each day comes from, when both a day in Financial and one typed on the job page are known.
  */
 export function withFinanceDates(jobs, dates) {
   return jobs.map((job) => {
-    const d = dates.get(job.jobRef);
-    if (!d) return job;
-    const open = job.installs.filter((e) => !e.completed);
-    if (job.installs.length && !open.length) return job;
+    const own = job.installs.find((e) => e.own);
+    const typed = own?.deliveryOn || own?.installOn ? { deliveryOn: own.deliveryOn, installOn: own.installOn } : null;
+    const set = dates.get(job.jobRef);
+    const installs = own ? job.installs.filter((e) => !e.own) : job.installs;
+    const open = installs.filter((e) => !e.completed);
+    const over = installs.length > 0 && !open.length;
+    const goesOn = over && job.origin === 'portal' && !job.dealId && job.stage !== 'finished';
+    if (over ? !goesOn : !set && !typed) return own ? { ...job, installs } : job;
+    const d = { deliveryOn: set?.deliveryOn ?? typed?.deliveryOn ?? null, installOn: set?.installOn ?? typed?.installOn ?? null };
     const blank = { details: null, address: null, contact: null, confirmed: false, completed: false };
-    const first = { ...(open[0] ?? blank), deliveryOn: d.deliveryOn, deliveryText: null, installOn: d.installOn, installText: null, fromFinance: true };
+    const first = { ...(open[0] ?? blank), deliveryOn: d.deliveryOn, deliveryText: null, installOn: d.installOn, installText: null, ...(set ? { fromFinance: true, ...(typed ? { finance: set, typed } : {}) } : { own: true }) };
     const until = d.installOn ?? d.deliveryOn;
     const rest = open.slice(1).map((e) => ((e.installOn ?? e.deliveryOn ?? '') > until ? e
       : { ...e, deliveryOn: null, deliveryText: null, installOn: null, installText: null }));
-    return { ...job, installs: [...job.installs.filter((e) => e.completed), first, ...rest] };
+    return { ...job, installs: [...installs.filter((e) => e.completed), first, ...rest] };
   });
 }
 

@@ -5,7 +5,7 @@ import { SHEETS, addLinkColumn, buildRecords, buildCommentRecords, lastSourceMod
 import { MANUAL_LINE_BASE, NORMALIZERS, cleanPartInput, hardwarePartRows, matchOrdersToJobs, readRawRows, summarizeNormalized, writeHardwareParts, writeNormalized } from './productionNormalize.js';
 import { SHOP_ONLY_STEPS, applyAliases, buildJobList, mergeStepTicks, orphanOrders, readAll, shapeForShop } from './productionJobs.js';
 import { activeJobs, justFinished, stepBlocked } from '../../src/components/production/shopStages.js';
-import { DEAL_SYSTEM, candidateOptions, cleanDecision, cleanInvoiceEdit, dealIdsToName, invoiceAliases, resolveInvoices, resolveLinks, scheduleGroups } from './productionLinks.js';
+import { candidateOptions, dealIdsToName, invoiceAliases, resolveInvoices, resolveLinks, scheduleGroups } from './productionLinks.js';
 import { addFinanceDates } from './productionDates.js';
 import { batchGetDealNames, getAllPipelineDeals } from './hubspot.js';
 import { handleVendors, isVendorAction } from './productionVendorsApi.js';
@@ -122,7 +122,7 @@ export async function handleProduction(req, res, auth) {
   if (isPriceBookAction(req.query?.action)) return handlePriceBooks(req, res, auth, { tbl, tableMode });
   // Parts lists captured with a phone camera (db/production/013): productionCapture.js. The OCR models load only on capture-read.
   if (isCaptureAction(req.query?.action)) return handleCapture(req, res, auth, { tbl, tableMode });
-  // Jobs kept in the portal: starting one, its orders, people, visits and punch list (db/production/014): productionPortal.js.
+  // Jobs kept in the portal: starting one, its orders, people, visits and punch list (db/production/014), and a job's deal and invoices: productionPortal.js.
   if (isPortalAction(req.query?.action)) return handlePortal(req, res, auth, { tbl, tableMode });
 
   if (req.method === 'GET' && req.query?.action === 'status') {
@@ -290,7 +290,7 @@ export async function handleProduction(req, res, auth) {
         readAll(supabase, tbl('order_captures'), 'id, job_ref, created_by, created_at, saved_by, saved_at', (q) => live(q).eq('status', 'saved')),
         readPortal(supabase, tbl),
       ]);
-      const jobs = withoutDoubles(jobRows);
+      const jobs = withoutDoubles(jobRows, invoiceRows);
       const aliases = portalAliases(invoiceAliases(invoiceRows, new Set(jobs.map((j) => j.job_ref))), jobs);
       const sheetList = buildJobList({
         jobs, installs: applyAliases(installs0, aliases), hardware: applyAliases([...hardwareSheet, ...captures.map(captureAsOrder)], aliases),
@@ -325,7 +325,7 @@ export async function handleProduction(req, res, auth) {
         // the step ticks: a job shown without its orders or punch list would look like one that has none.
         readPortal(supabase, tbl),
       ]);
-      const jobs = withoutDoubles(jobRows);
+      const jobs = withoutDoubles(jobRows, invoiceRows);
       // A saved capture is shown as one more hardware order on its job, with its parts in dev_hardware_parts.
       const hardware0 = [...hardwareSheet, ...captures.map(captureAsOrder)];
       // Rows the sheets file under a job's secondary invoice number (e.g. #1235) show on that job (#1234).
@@ -351,7 +351,7 @@ export async function handleProduction(req, res, auth) {
         ]);
         const groups = scheduleGroups(schedule);
         const links = withPortalLinks(links0, list);
-        linkMap = resolveLinks(list, { links, groups });
+        linkMap = resolveLinks(list, { links, groups, invoiceRows });
         invoiceMap = resolveInvoices(list, { invoiceRows, linkMap, groups });
         const ids = dealIdsToName(linkMap);
         if (ids.length && process.env.HUBSPOT_ACCESS_TOKEN) {
@@ -405,146 +405,6 @@ export async function handleProduction(req, res, auth) {
       }));
       res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({ options: candidateOptions(won, scheduleGroups(schedule)) });
-    } catch (e) {
-      return res.status(502).json({ error: String(e.message ?? e) });
-    }
-  }
-
-  // Confirm, reject or remove a job's deal link. Writes only dev_job_links; never deletes a row.
-  //   POST { jobRef, dealId, room, decision: 'confirm' | 'reject' | 'unlink', basis }
-  // confirm: this deal (and room) is the job's deal; any other confirmed deal for the job is set aside.
-  // reject:  "not this one" for a suggestion, so it is not suggested again.
-  // unlink:  removes a confirmed link (kept as rejected, with who and when).
-  if (req.method === 'POST' && req.query?.action === 'link-decide') {
-    if (tableMode() !== 'dev') return res.status(403).json({ error: 'Linking writes only to dev_ tables for now' });
-    let input;
-    try { input = cleanDecision(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
-    const who = String(auth.user?.name ?? auth.user?.email ?? 'admin');
-    const now = new Date().toISOString();
-    try {
-      const { createClient } = await import('@supabase/supabase-js');
-      const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
-      const links = tbl('job_links');
-      const { data: job, error: jobErr } = await supabase.from(tbl('production_jobs'))
-        .select('job_ref').eq('job_ref', input.jobRef).is('removed_at', null).limit(1);
-      if (jobErr) throw new Error(jobErr.message);
-      if (!job?.length) return res.status(404).json({ error: 'Job not found' });
-
-      // Invoices added from a deal belong with that deal: changing the deal or unlinking takes them off the job
-      // (kept with removed_at). Invoices from the sheet or typed in stay.
-      if (input.decision === 'confirm' || input.decision === 'unlink') {
-        let sameDeal = false;
-        if (input.decision === 'confirm') {
-          const { data: same, error: sameErr } = await supabase.from(links).select('external_id')
-            .eq('job_ref', input.jobRef).eq('system', DEAL_SYSTEM).eq('status', 'confirmed').eq('external_id', input.dealId).limit(1);
-          if (sameErr) throw new Error(sameErr.message);
-          sameDeal = !!same?.length;
-        }
-        if (!sameDeal) {
-          const { error: invErr } = await supabase.from(tbl('job_invoices')).update({ removed_at: now })
-            .eq('job_ref', input.jobRef).eq('source', 'deal').eq('is_primary', false).is('removed_at', null);
-          // Before db/production/008 is applied the table is missing; the link change still goes through.
-          if (invErr && !/does not exist|schema cache/i.test(invErr.message)) throw new Error(invErr.message);
-        }
-      }
-      if (input.decision === 'confirm') {
-        const { error: offErr } = await supabase.from(links)
-          .update({ status: 'rejected', decided_by: who, decided_at: now })
-          .eq('job_ref', input.jobRef).eq('system', DEAL_SYSTEM).eq('status', 'confirmed').neq('external_id', input.dealId);
-        if (offErr) throw new Error(offErr.message);
-      }
-      const { data, error } = await supabase.from(links).upsert({
-        // Links are to the whole deal; which of its invoices are on the job is kept in dev_job_invoices.
-        job_ref: input.jobRef, system: DEAL_SYSTEM, external_id: input.dealId, room: null,
-        status: input.decision === 'confirm' ? 'confirmed' : 'rejected',
-        basis: input.basis, decided_by: who, decided_at: now,
-      }, { onConflict: 'job_ref,system,external_id' }).select('job_ref, external_id, room, status, basis, decided_by, decided_at').single();
-      if (error) throw new Error(error.message);
-      return res.status(200).json({ link: data });
-    } catch (e) {
-      return res.status(502).json({ error: String(e.message ?? e) });
-    }
-  }
-
-  // A job's invoices. Writes only dev_job_invoices; never QuickBooks, a sheet or Financial Management.
-  //   invoice-edit POST { jobRef, op: 'add', numbers: ['1235', ...], source: 'deal' | 'manual' }
-  //                POST { jobRef, op: 'remove', number }   not the primary; kept with removed_at
-  //                POST { jobRef, op: 'primary', number }  the number the job is shown by; the sheet row keeps its ref
-  // The first change to a job writes its own sheet number as the primary, so the job never loses it.
-  if (req.method === 'POST' && req.query?.action === 'invoice-edit') {
-    if (tableMode() !== 'dev') return res.status(403).json({ error: 'Invoice changes write only to dev_ tables for now' });
-    let input;
-    try { input = cleanInvoiceEdit(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
-    const who = String(auth.user?.name ?? auth.user?.email ?? 'admin');
-    const now = new Date().toISOString();
-    try {
-      const { createClient } = await import('@supabase/supabase-js');
-      const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
-      const inv = tbl('job_invoices');
-      const { data: jobRows, error: jobErr } = await supabase.from(tbl('production_jobs'))
-        .select('job_ref, job_number, ref_is_temp').eq('job_ref', input.jobRef).is('removed_at', null).limit(1);
-      if (jobErr) throw new Error(jobErr.message);
-      const job = jobRows?.[0];
-      if (!job) return res.status(404).json({ error: 'Job not found' });
-      const own = job.ref_is_temp ? null : String(job.job_number);
-
-      const { data: current, error: curErr } = await supabase.from(inv)
-        .select('invoice_number, is_primary').eq('job_ref', input.jobRef).is('removed_at', null);
-      if (curErr) throw new Error(curErr.message);
-      let rows = current ?? [];
-      if (rows.length === 0 && own) {
-        const { error } = await supabase.from(inv).upsert(
-          { job_ref: input.jobRef, invoice_number: own, is_primary: true, source: 'sheet', added_by: who, added_at: now, removed_at: null },
-          { onConflict: 'job_ref,invoice_number' },
-        );
-        if (error) throw new Error(error.message);
-        rows = [{ invoice_number: own, is_primary: true }];
-      }
-      const onJob = new Set(rows.map((r) => String(r.invoice_number)));
-      const primary = rows.find((r) => r.is_primary)?.invoice_number ?? null;
-
-      if (input.op === 'add') {
-        const numbers = input.numbers.filter((n) => !onJob.has(n));
-        if (numbers.length) {
-          // A number that is another live sheet row is its own job; one already on another job stays there.
-          const [{ data: otherJobs, error: e1 }, { data: elsewhere, error: e2 }] = await Promise.all([
-            supabase.from(tbl('production_jobs')).select('job_ref, job_number').in('job_number', numbers).is('removed_at', null).neq('job_ref', input.jobRef),
-            supabase.from(inv).select('job_ref, invoice_number').in('invoice_number', numbers).is('removed_at', null).neq('job_ref', input.jobRef),
-          ]);
-          if (e1 || e2) throw new Error((e1 ?? e2).message);
-          const clash = [
-            ...(otherJobs ?? []).map((r) => `#${r.job_number} is its own job on the sheet`),
-            ...(elsewhere ?? []).map((r) => `#${r.invoice_number} is already on job ${r.job_ref}`),
-          ];
-          if (clash.length) return res.status(409).json({ error: clash.join('; ') });
-          const { error } = await supabase.from(inv).upsert(numbers.map((n, i) => ({
-            job_ref: input.jobRef, invoice_number: n, is_primary: !primary && i === 0,
-            source: input.source, added_by: who, added_at: now, removed_at: null,
-          })), { onConflict: 'job_ref,invoice_number' });
-          if (error) throw new Error(error.message);
-        }
-        return res.status(200).json({ ok: true, added: numbers });
-      }
-
-      const number = input.numbers[0];
-      if (!onJob.has(number)) return res.status(404).json({ error: `#${number} is not on this job` });
-      if (input.op === 'remove') {
-        if (String(primary) === number) return res.status(400).json({ error: 'Make another invoice the primary first' });
-        const { error } = await supabase.from(inv).update({ removed_at: now })
-          .eq('job_ref', input.jobRef).eq('invoice_number', number).is('removed_at', null);
-        if (error) throw new Error(error.message);
-        return res.status(200).json({ ok: true, removed: number });
-      }
-      // primary: clear the old one first (an index allows one live primary per job).
-      if (String(primary) !== number) {
-        const { error: offErr } = await supabase.from(inv).update({ is_primary: false })
-          .eq('job_ref', input.jobRef).eq('is_primary', true).is('removed_at', null);
-        if (offErr) throw new Error(offErr.message);
-        const { error } = await supabase.from(inv).update({ is_primary: true })
-          .eq('job_ref', input.jobRef).eq('invoice_number', number).is('removed_at', null);
-        if (error) throw new Error(error.message);
-      }
-      return res.status(200).json({ ok: true, primary: number });
     } catch (e) {
       return res.status(502).json({ error: String(e.message ?? e) });
     }

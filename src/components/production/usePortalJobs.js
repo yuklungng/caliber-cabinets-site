@@ -1,8 +1,9 @@
 import { createContext, useCallback, useEffect, useMemo, useState } from 'react';
 import { applyOrder } from './shopStages.js';
-import { goingBack } from './jobRules.js';
+import { goingBack, withOwnDay } from './jobRules.js';
 import { authHeaders } from './captureLib.js';
 import { unsavedWork } from '../../lib/unsavedWork.js';
+import { createAddForm } from './addJobForm.js';
 import { createQueue, dropItem, dropVisit, placeItem, placeVisit } from './saveQueue.js';
 
 // Saving for the office's job screens (api/_lib/productionPortal.js). Every field saves itself when it is changed. What could
@@ -20,7 +21,7 @@ async function portalCall(action, body) {
     r = await fetch(API + action, { signal: c.signal, headers: { ...authHeaders(), ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) });
   } catch { throw new Error('No connection'); } finally { clearTimeout(t); }
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || `Status ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(d.error || `Status ${r.status}`), { status: r.status, job: d.job, jobs: d.jobs, deal: d.deal, gone: d.gone, open: d.open });
   return d;
 }
 
@@ -30,6 +31,7 @@ export const newId = () => globalThis.crypto.randomUUID();
 /** The name of each save. A newer save of the same thing replaces a failed one, and a field finds its own failed value by it. */
 export const saveKeys = {
   details: (rowId, field) => `${rowId}.${field}`,
+  day: (rowId, field) => `${rowId}.day.${field}`,
   order: (rowId, kind, field) => `${rowId}.${kind}.${field}`,
   visit: (id, field) => `visit ${id}.${field}`,
   tick: (id) => `tick ${id}`,
@@ -45,14 +47,37 @@ queue.subscribe(({ unsaved }) => { unsavedWork.any = unsaved.length > 0; });
 const { save } = queue;
 export const { wanted } = queue;
 // The page that is open now. A save can finish, or be tried again, after the page it was made on was closed.
-const screen = { set: null };
+const screen = { set: null, refresh: null };
 const setData = (fn) => screen.set?.((d) => (d ? fn(d) : d));
+
+// "Add a job" is kept here too, for the same reason.
+export const addForm = createAddForm({
+  user: signedIn, newId,
+  send: async (job) => {
+    let answer;
+    try { answer = { rowId: (await portalCall('job-add', job)).rowId }; } catch (e) {
+      const lost = !e.status || e.status >= 500; // it may have been added all the same
+      if (!lost && !e.job && !e.jobs) return { error: e.message, deal: e.deal, gone: e.gone };
+      answer = { error: e.message, job: e.job, jobs: e.jobs, lost };
+    }
+    await screen.refresh?.();
+    return answer;
+  },
+});
+let isDraft = false;
+addForm.subscribe(() => { if (addForm.typed() !== isDraft) { isDraft = !isDraft; unsavedWork.drafts += isDraft ? 1 : -1; } });
+
+export function useAddForm() {
+  const [state, setState] = useState(addForm.get);
+  useEffect(() => { addForm.forUser(); return addForm.subscribe(setState); }, []);
+  return state;
+}
 
 function useSaver() {
   const [state, setState] = useState(queue.get);
   useEffect(() => { queue.forUser(); return queue.subscribe(setState); }, []);
   const failed = useMemo(() => state.unsaved.filter((u) => u.failed), [state.unsaved]);
-  return { ...state, failed, save, count: queue.count, idle: queue.idle, retry: queue.retry, dismiss: queue.dismiss };
+  return { ...state, failed, save, count: queue.count, idle: queue.idle, retry: queue.retry, dismiss: queue.dismiss, drop: queue.drop };
 }
 
 /** data / setData: the answer of the jobs action. reload: reads it again. */
@@ -65,6 +90,11 @@ export default function usePortalJobs({ setData: setHere, reload, enabled }) {
   const loadReady = useCallback(async () => {
     try { const d = await portalCall('ready'); setReady({ deals: d.deals, error: '' }); } catch (e) { setReady((r) => ({ ...r, error: e.message })); }
   }, []);
+  useEffect(() => {
+    const refresh = () => Promise.all([reload(), loadReady()]);
+    screen.refresh = refresh;
+    return () => { if (screen.refresh === refresh) screen.refresh = null; };
+  });
   useEffect(() => {
     if (!enabled) return undefined;
     const t = setTimeout(loadReady, 0);
@@ -85,6 +115,15 @@ export default function usePortalJobs({ setData: setHere, reload, enabled }) {
           });
         },
       }),
+      // Delivery or install day of a job typed in by hand, while it has no deal.
+      // A new delivery day takes "Customer confirmed" away (the answer says so); confirmed: true brings it back, for "Undo".
+      day: (job, field, value, label, confirmed) => save({
+        key: saveKeys.day(job.rowId, field), changes: { [field]: value }, label, rowId: job.rowId,
+        run: async () => {
+          const d = await portalCall('job-days', { rowId: job.rowId, changes: { [field]: value, ...(confirmed ? { confirmed } : {}) } });
+          onJob(job.rowId, (j) => ({ ...withOwnDay(j, { [field]: value }), ...(d.confirmed === undefined ? {} : { confirmed: d.confirmed }) }));
+        },
+      }),
       order: (job, kind, changes, label) => save({
         key: saveKeys.order(job.rowId, kind, Object.keys(changes).join()), changes, label, rowId: job.rowId,
         run: async () => { const d = await portalCall('order-save', { rowId: job.rowId, kind, changes }); onJob(job.rowId, (j) => applyOrder(j, d.order)); },
@@ -98,7 +137,7 @@ export default function usePortalJobs({ setData: setHere, reload, enabled }) {
       }),
       // The visit and its own list go to the job, or back to the visits without a job; what was added to the job itself stays there.
       tie: (visit, rowId, tied) => save({
-        key: `visit ${visit.id}.job`, label: visit.label,
+        key: `visit ${visit.id}.job`, label: visit.label, to: rowId,
         run: async () => {
           const d = await portalCall('visit-job', { id: visit.id, rowId, tied });
           setData((all) => {
@@ -145,12 +184,23 @@ export default function usePortalJobs({ setData: setHere, reload, enabled }) {
     } catch (e) { setReady((r) => ({ ...r, error: `${deal.name} was not put in the shop: ${e.message}` })); return null; } finally { setStarting(null); }
   }
 
+  /** Takes a job typed in by hand off again. seen: what the person was told is still open. Resolves to null, or { error, open }. */
+  async function takeOff({ rowId, visits = [] }, seen) {
+    const visitIds = visits.map((v) => v.id);
+    await saver.idle();
+    try { await portalCall('job-remove', { rowId, seen }); } catch (e) { return { error: e.message, open: e.open }; }
+    saver.drop([rowId, ...visitIds]);
+    setData((d) => ({ ...d, jobs: d.jobs.filter((j) => j.rowId !== rowId) }));
+    reload();
+    return null;
+  }
+
   /** "It is this job": links the deal to a job that is already here. */
-  async function same(deal) {
+  async function same(deal, job) {
     if (starting) return;
     setStarting(deal.dealId);
     try {
-      await portalCall('link-decide', { jobRef: deal.maybe.jobRef, dealId: deal.dealId, room: null, decision: 'confirm', basis: 'manual' });
+      await portalCall('link-decide', { jobRef: job.jobRef, dealId: deal.dealId, room: null, decision: 'confirm', basis: 'manual' });
       await Promise.all([reload(), loadReady()]);
     } catch (e) { setReady((r) => ({ ...r, error: `The deal was not linked: ${e.message}` })); } finally { setStarting(null); }
   }
@@ -158,5 +208,5 @@ export default function usePortalJobs({ setData: setHere, reload, enabled }) {
   // A save whose answer was lost may have reached the database, so giving up on it means asking what is saved now.
   const dismiss = () => { saver.dismiss(); reload(); };
 
-  return { saver: { ...saver, dismiss }, ops, ready, loadReady, starting, start, same, punchImport: (commit) => portalCall('punch-import', commit ? {} : undefined) };
+  return { saver: { ...saver, dismiss }, ops, ready, loadReady, starting, start, same, takeOff, reload, punchImport: (commit) => portalCall('punch-import', commit ? {} : undefined) };
 }

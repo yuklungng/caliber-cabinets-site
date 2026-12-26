@@ -5,6 +5,11 @@
  *
  *   ready         GET   deals whose deposit is paid and that are not a job yet. No amounts are sent.
  *   job-start     POST  { dealId }                     the deal becomes a job in the shop; saying it twice makes one job
+ *   job-add       POST  { id, customer, work, number, deliveryOn, installOn, isDeal, isNew }   a job typed in by hand (repair, warranty,
+ *                                                      rush): no paid deposit needed. The id is made by the screen, so sending it twice
+ *                                                      makes one job. isDeal: "yes, it is that deal". isNew: "no, none of those jobs"
+ *   job-days      POST  { rowId, changes }             delivery and install day of a job typed in by hand, while it has no deal
+ *   job-remove    POST  { rowId, seen }                takes such a job off again; seen: what the person was told is still open on it
  *   job-details   POST  { rowId, changes }             stage, colors, address, people, note
  *   order-save    POST  { rowId, kind, changes }       materials, hardware or doors: ordered, expected, arrived, short, not needed
  *   order-arrived POST  { rowId, kind, done, seen }    "Here" on the touchscreen, and its undo (shop sign-in); seen: how the line
@@ -13,28 +18,32 @@
  *   visit-job     POST  { id, rowId, tied }         ties a visit and its list to a job, or (tied: false) takes them off it again
  *   item-save     POST  { id, rowId | visitId, text, remove }
  *   item-tick     POST  { id, done }                   a punch item done or not (shop sign-in)
+ *   link-decide   POST  { jobRef, dealId, decision, basis }   confirm: this deal is the job's deal, any other one is set aside. reject: "not
+ *                                                      this one", so it is not suggested again. unlink: takes a link away. No row is deleted
+ *   invoice-edit  POST  { jobRef, op: 'add', numbers, source, isDeal } | { jobRef, op: 'remove' | 'primary', number }   a job's invoices. The
+ *                                                      first change writes the job's own number as the primary one, so it is never lost
  *   punch-import  GET   what would come over from the punch list sheet copy; POST brings it over, once
  *
  * What is saved here lies over the sheet's values when jobs are read (applyPortal), as step ticks do. Every change is written
  * to dev_job_changes before it is saved, so nothing changes without a trace.
  */
-import { DEAL_SYSTEM, stageStatus } from './productionLinks.js';
+import { DEAL_SYSTEM, cleanDecision, cleanInvoiceEdit, stageStatus } from './productionLinks.js';
 import { buildJobList, readAll } from './productionJobs.js';
-import { dealsOfJobs, datesOf, jobNumbers, readFinance, scheduleIndex } from './productionDates.js';
+import { addFinanceDates, dealsOfJobs, datesOf, jobNumbers, readFinance, scheduleIndex } from './productionDates.js';
 import { parseSheetDate, readRawRows } from './productionNormalize.js';
 import { stableId } from './productionSync.js';
 import { batchGetDealNames } from './hubspot.js';
 import { ORDER_KINDS, SHOP_ONLY_STEPS, STATIONS, hardwareReceived, orderSeen } from '../../src/components/production/shopStages.js';
-import { addressOf, goingBack, shortDealName } from '../../src/components/production/jobRules.js';
+import { ORDER_LABELS, addressOf, goingBack, likeJobs, nameParts, shortDealName, suggestJobs } from '../../src/components/production/jobRules.js';
 import { sameJobKey } from './productionFollow.js';
 
-const ACTIONS = new Set(['ready', 'job-start', 'job-details', 'order-save', 'order-arrived', 'visit-save', 'visit-job', 'item-save', 'item-tick', 'punch-import']);
+const ACTIONS = new Set(['ready', 'job-start', 'job-add', 'job-days', 'job-remove', 'job-details', 'order-save', 'order-arrived', 'visit-save', 'visit-job', 'item-save', 'item-tick', 'punch-import', 'link-decide', 'invoice-edit']);
 export const isPortalAction = (action) => ACTIONS.has(action);
 
 // ---- Input ----------------------------------------------------------------------------------------------------------
 
 class BadInput extends Error {}
-class Conflict extends Error {}
+class Conflict extends Error { constructor(message, more = {}) { super(message); this.more = more; } } // more: sent along with the message
 const bad = (message) => { throw new BadInput(message); };
 const isId = (v) => typeof v === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -76,9 +85,32 @@ const VISIT_FIELDS = {
   confirmed: bool('confirmed', 'Confirmed'), partsReady: bool('parts_ready', 'Parts ready'), done: ['done', (v) => cleanBool(v, 'Done')],
 };
 
+/** "#06001" and "6001" are one number. */
+const plainNumber = (n) => String(n).replace(/^#?\s*0*/, '');
+/** A row of dev_production_jobs as jobNumbers wants it. */
+const asJob = (r) => ({ jobRef: r.job_ref, isTemp: r.ref_is_temp, name: r.job_name, origin: r.origin });
+const isTypedIn = (row) => row.origin === 'portal' && !row.deal_id;
+
+const DAY_FIELDS = { deliveryOn: day('delivery_on', 'Delivery day'), installOn: day('install_on', 'Install day') };
+
+/** What "Add a job" sends: { id, number, name (as the shop writes its jobs), days }. */
+export function cleanNewJob(body) {
+  if (!isId(body.id)) bad('id is required');
+  const plain = (v, label, max) => cleanText(v ?? null, label, max).replace(/[\s()]+/g, ' ').trim(); // brackets are for the rooms
+  const customer = plain(body.customer, 'Customer', 120) || bad('Write the customer');
+  if (/^[\s#\d/&,-]*\d{3}/.test(customer)) bad('Start with the customer. The number has its own box');
+  const number = plainNumber(cleanText(body.number ?? null, 'Invoice number', 20)) || null;
+  if (number && !/^[1-9]\d{2,5}$/.test(number)) bad('The invoice number is 3 to 6 digits');
+  const work = plain(body.work, 'Rooms or work', 140);
+  return {
+    id: body.id.toLowerCase(), customer, number, name: portalJobName({ numbers: number ? [number] : [], name: customer, rooms: work ? [work] : [] }),
+    days: { delivery_on: cleanDay(body.deliveryOn ?? null, 'Delivery day'), install_on: cleanDay(body.installOn ?? null, 'Install day') },
+  };
+}
+
 /** The changes of a request as table columns. An unknown field is refused, so a typo can never look saved. */
 export function cleanChanges(kind, changes) {
-  const fields = { details: DETAIL_FIELDS, order: ORDER_FIELDS, visit: VISIT_FIELDS }[kind];
+  const fields = { details: DETAIL_FIELDS, order: ORDER_FIELDS, visit: VISIT_FIELDS, days: DAY_FIELDS }[kind];
   if (!changes || typeof changes !== 'object' || Array.isArray(changes) || !Object.keys(changes).length) bad('Nothing to save');
   return Object.fromEntries(Object.entries(changes).map(([k, v]) => {
     if (!own(fields, k)) bad(`Unknown field: ${k.slice(0, 40)}`);
@@ -174,11 +206,11 @@ export function splitContact(cell) {
 
 /**
  * Sheet rows for a job that was already started in the portal are left out: typed on both, it is one job. Rows of
- * dev_production_jobs in, rows out.
+ * dev_production_jobs in, rows out. invoiceRows: numbers given to a job later count too.
  */
-export function withoutDoubles(rows) {
+export function withoutDoubles(rows, invoiceRows = []) {
   const numbers = new Set(rows.filter((r) => r.origin === 'portal' && !r.removed_at)
-    .flatMap((r) => jobNumbers({ jobRef: r.job_ref, isTemp: r.ref_is_temp, name: r.job_name })));
+    .flatMap((r) => jobNumbers(asJob(r), invoiceRows)));
   return numbers.size ? rows.filter((r) => r.origin === 'portal' || !numbers.has(String(r.job_number))) : rows;
 }
 
@@ -232,7 +264,7 @@ export function applyPortal(list, portal) {
 
 /**
  * Jobs that are not in `list` any more but still have something kept here: the row was taken off the sheet, or is hidden behind
- * another one. Built as the jobs are, with gone: true. For the office only.
+ * another one. Built as the jobs are, with gone: true. For the office only. A job typed in by hand and taken off again is not one.
  */
 export async function goneJobs(supabase, tbl, list, portal, ticks = []) {
   if (!portal.setup) return [];
@@ -240,7 +272,7 @@ export async function goneJobs(supabase, tbl, list, portal, ticks = []) {
   const ids = [...new Set([...portal.details, ...portal.orders, ...portal.visits, ...portal.items, ...ticks].map((r) => r.job_row_id))].filter((id) => id && !listed.has(id));
   const rows = [];
   for (const part of chunks(ids)) rows.push(...await readAll(supabase, tbl('production_jobs'), '*', (q) => q.in('source_row_id', part).order('id')));
-  return applyStage(buildJobList({ jobs: rows, installs: [], hardware: [], ticks, headings: false }), portal).map((j) => ({ ...j, inShop: false, gone: true }));
+  return applyStage(buildJobList({ jobs: rows.filter((r) => !(r.origin === 'portal' && r.removed_at)), installs: [], hardware: [], ticks, headings: false }), portal).map((j) => ({ ...j, inShop: false, gone: true }));
 }
 
 /** Aliases (see invoiceAliases) plus the other numbers a portal job was started with: "# 7001 / 7002 - Name" is one job. */
@@ -248,7 +280,7 @@ export function portalAliases(aliases, rows) {
   const refs = new Set(rows.map((r) => r.job_ref));
   const out = new Map(aliases);
   for (const r of rows.filter((x) => x.origin === 'portal')) {
-    for (const n of jobNumbers({ jobRef: r.job_ref, isTemp: r.ref_is_temp, name: r.job_name })) if (!refs.has(`#${n}`) && !out.has(`#${n}`)) out.set(`#${n}`, r.job_ref);
+    for (const n of jobNumbers(asJob(r))) if (!refs.has(`#${n}`) && !out.has(`#${n}`)) out.set(`#${n}`, r.job_ref);
   }
   return out;
 }
@@ -289,15 +321,22 @@ export function readyDeals({ jobs, schedule, links = [], invoiceRows = [], custo
 
 const words = (s) => String(s ?? '').toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4);
 /**
- * A job already here that may be this deal under an old number, or with none: the same QuickBooks customer, or a job in the
- * shop with no deal whose name has the customer's last name. Only ever a question for a person, never a decision.
+ * Jobs already here that may be this deal. First the ones typed in by hand that have no deal, whatever their stage: the same
+ * QuickBooks customer, or a name like it. Then one job of the sheet under an old number, or with none: the same QuickBooks
+ * customer, or a job in the shop whose name has the customer's last name. Only ever a question for a person, never a decision.
+ * more: how many of the first kind are left out.
  */
-export function maybeSameJob(deal, { jobs, matched, customerNumbers = [] }) {
-  const free = jobs.filter((j) => !matched.has(j.id) && j.origin !== 'portal');
+export function maybeSameJobs(deal, { jobs, matched, customerNumbers = [], invoiceRows = [], links = [] }) {
+  const open = jobs.filter((j) => !matched.has(j.id) && !(j.origin === 'portal' && j.dealId));
+  const no = new Set(links.filter((l) => l.system === DEAL_SYSTEM && l.status === 'rejected' && l.external_id === deal.dealId).map((l) => l.job_ref));
+  const byHand = open.filter((j) => j.origin === 'portal' && !no.has(j.jobRef));
+  const known = byHand.filter((j) => jobNumbers(j, invoiceRows).some((n) => customerNumbers.includes(n)));
+  const mine = [...new Set([...known, ...suggestJobs(deal.name, byHand, byHand.length)])];
+  const free = open.filter((j) => j.origin !== 'portal');
   const last = words(String(deal.name ?? '').split('(')[0]).pop();
   const hit = free.filter((j) => !j.isTemp && customerNumbers.includes(String(j.jobRef).replace(/^#/, ''))).pop()
     ?? (last ? free.find((j) => j.inShop === true && words(String(j.name ?? '').split('(')[0]).includes(last)) : null);
-  return hit ? { jobRef: hit.jobRef, name: hit.name } : null;
+  return { maybe: [...mine.slice(0, 3), ...(hit ? [hit] : [])].map((j) => ({ jobRef: j.jobRef, name: j.name, origin: j.origin })), more: Math.max(0, mine.length - 3) };
 }
 
 /** "# 7001 / 7002 - Name ( Kitchen / Bath )", the way the shop has always written its jobs. */
@@ -306,12 +345,12 @@ export const portalJobName = ({ numbers, name, rooms }) => `${numbers.length ? `
 // The steps the crew ticks. "Edge Band Ordered" is left out: ordering is an order line now, so nobody would ever tick it.
 export const PORTAL_STEPS = STATIONS.flatMap((s) => s.steps.map((d) => d.name)).filter((n) => !SHOP_ONLY_STEPS.includes(n));
 
-/** The dev_production_jobs row of a job started from a deal. */
+/** The dev_production_jobs row of a job started from a deal, or typed in by hand (no dealId). */
 export function portalJobRow(deal, rowId) {
   const number = deal.numbers[0] ?? null;
   return {
-    source_row_id: rowId, job_ref: number ? `#${number}` : `P-${deal.dealId}`, job_number: number, ref_is_temp: !number, job_name: portalJobName(deal),
-    steps: Object.fromEntries(PORTAL_STEPS.map((k) => [k, false])), origin: 'portal', deal_id: deal.dealId,
+    source_row_id: rowId, job_ref: number ? `#${number}` : `P-${deal.dealId ?? rowId.slice(0, 8)}`, job_number: number, ref_is_temp: !number, job_name: portalJobName(deal),
+    steps: Object.fromEntries(PORTAL_STEPS.map((k) => [k, false])), origin: 'portal', deal_id: deal.dealId ?? null,
   };
 }
 
@@ -394,7 +433,7 @@ async function loadReady(supabase, tbl, dealId = null) {
   const jobs = buildJobList({ jobs: rows, installs: [], hardware: [], rowNumbers: new Map(raw.map((r) => [r.row_id, r.row_number])) });
   const read = await readFinance(supabase, jobs, { linksTable: tbl('job_links'), cols: 'hubspot_deal_id, room, stage, amount, qb_invoice_number, invoice_date, paid_date, qb_paid_amount, delivery_date, install_date' });
   const deals = readyDeals({ jobs, invoiceRows, ...read }).filter((d) => !dealId || d.dealId === dealId);
-  if (!deals.length) return { deals, jobs };
+  if (!deals.length) return { deals, jobs, invoiceRows };
 
   const matched = new Set(dealsOfJobs(jobs, { ...read, invoiceRows, dealsOf: scheduleIndex(read.schedule).dealsOf }).keys());
   const invoices = (q) => q.eq('txn_type', 'Invoice');
@@ -414,9 +453,18 @@ async function loadReady(supabase, tbl, dealId = null) {
   for (const d of deals) {
     const customer = d.numbers.map((n) => customerOf.get(n)).find(Boolean);
     d.name = shortDealName(names[d.dealId]) || customerName.get(customer) || (d.numbers[0] ? `Invoice ${d.numbers[0]}` : `Deal ${d.dealId}`);
-    d.maybe = maybeSameJob(d, { jobs, matched, customerNumbers: numbersOf.get(customer) ?? [] });
+    Object.assign(d, maybeSameJobs(d, { jobs, matched, customerNumbers: numbersOf.get(customer) ?? [], invoiceRows, links: read.links }));
   }
-  return { deals, jobs };
+  return { deals, jobs, invoiceRows };
+}
+
+/** The customer of one deal, for a question. */
+async function dealCustomer(supabase, dealId, numbers) {
+  const names = process.env.HUBSPOT_ACCESS_TOKEN ? await batchGetDealNames([dealId]).catch(() => ({})) : {};
+  if (shortDealName(names[dealId])) return shortDealName(names[dealId]);
+  const [invoice] = await readAll(supabase, 'qb_txn', 'doc_number, customer_id', (q) => q.eq('txn_type', 'Invoice').in('doc_number', numbers));
+  const [customer] = invoice?.customer_id ? await readAll(supabase, 'qb_customer', 'id, display_name', (q) => q.in('id', [invoice.customer_id])) : [];
+  return customer?.display_name || 'a customer in Financial';
 }
 
 /** `db`: a client to use instead of the real one (the tests pass a made-up database). */
@@ -439,6 +487,7 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
       if (!isId(rowId)) bad('rowId is required');
       const row = must(await from('production_jobs').select('*').eq('source_row_id', rowId).maybeSingle());
       if (!row?.removed_at) return row;
+      if (row.origin === 'portal') throw new Conflict('This job was taken off', { gone: true });
       if (!gone) return null;
       const on = must(await from('job_changes').select('new_value').eq('job_row_id', rowId).eq('field', 'moved_to').limit(1));
       if (on.length) throw new Conflict('This job has a new line on the sheet. Load the page again.');
@@ -455,6 +504,81 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
     const saveDetails = async (rowId, columns) => {
       const before = must(await from('job_details').select('*').eq('job_row_id', rowId).maybeSingle());
       if (await log(rowId, '', before, columns)) must(await from('job_details').upsert({ job_row_id: rowId, ...columns, updated_by: who, updated_at: now }, { onConflict: 'job_row_id' }));
+    };
+
+    const nameOf = (row) => { const n = nameParts({ name: row.job_name, origin: row.origin }); return [n.who, n.rooms].filter(Boolean).join(', '); };
+    // A job typed in by hand, as long as it has no deal: only then its days are kept here, and it can be taken off again.
+    const byHand = async (rowId) => {
+      const row = await jobRow(rowId);
+      if (!row) throw new Conflict('Job not found');
+      if (!isTypedIn(row)) throw new Conflict('This job was not typed in by hand');
+      const invoiceRows = must(await from('job_invoices').select('*').eq('job_ref', row.job_ref).is('removed_at', null));
+      const [job] = await addFinanceDates(supabase, buildJobList({ jobs: [row], installs: [], hardware: [], headings: false }), { linksTable: tbl('job_links'), invoiceRows });
+      return { row, invoiceRows, hasDeal: job.hasDeal };
+    };
+    // The days of such a job are one row of dev_install_events under the job's own id. No sheet row has that id, so loading the
+    // schedule sheet never touches it (writeNormalized only writes the rows it was given).
+    const saveDays = async (row, columns) => {
+      const saved = must(await from('install_events').select('*').eq('source_row_id', row.source_row_id).maybeSingle());
+      const before = saved?.removed_at ? null : saved; // a take-off that failed halfway can leave it removed: typing a day brings it back
+      if (!(await log(row.source_row_id, 'day.', before, columns))) return;
+      must(await from('install_events').upsert({
+        source_row_id: row.source_row_id, job_ref: row.job_ref, job_number: row.job_number, ref_is_temp: row.ref_is_temp, job_name: row.job_name, ...columns, removed_at: null, updated_at: now,
+      }, { onConflict: 'source_row_id' }));
+    };
+
+    const readNumbers = async () => {
+      const live = (q) => q.is('removed_at', null).order('id');
+      const [rows, invoiceRows] = await Promise.all([readAll(supabase, tbl('production_jobs'), '*', live), readAll(supabase, tbl('job_invoices'), '*', live)]);
+      return { rows, invoiceRows };
+    };
+    // One number, one job: throws when another job has it, in its own number, its name or its added invoices. Only asked for a
+    // number that is being added, so sheet jobs that share one already stay as they are. self: the ref of the job it is for.
+    const mustBeFree = async (number, { rows, invoiceRows }, self = null) => {
+      const holder = [...withoutDoubles(rows, invoiceRows), ...rows].find((r) => r.job_ref !== self && jobNumbers(asJob(r), invoiceRows).some((n) => plainNumber(n) === number));
+      if (holder) throw new Conflict(`#${number} is already on the job ${nameOf(holder)}`, { job: { rowId: holder.source_row_id } });
+      const left = invoiceRows.find((r) => plainNumber(r.invoice_number) === number && r.job_ref !== (self ?? `#${number}`));
+      if (!left) return;
+      const [old] = must(await from('production_jobs').select('*').eq('job_ref', left.job_ref).limit(1));
+      throw new Conflict(`#${number} is still on ${old ? nameOf(old) : 'an old job'}, a job that is not in the list any more`);
+    };
+    // A number that is an invoice of a deal: a person says whether the job typed in by hand is that deal's. Returns the deal
+    // they said yes to, or null when there is nothing to ask. row: the job, once there is one. Never an amount.
+    const askDeal = async (number, said, { rows, invoiceRows }, row = null) => {
+      const { schedule, links } = await readFinance(supabase, [], { linksTable: tbl('job_links') });
+      const { dealsOf, byDeal } = scheduleIndex(schedule);
+      const [dealId, another] = dealsOf.get(number) ?? [];
+      if (!dealId || another || links.some((l) => l.job_ref === row?.job_ref && l.system === DEAL_SYSTEM && l.status === 'confirmed' && l.external_id === dealId)) return null;
+      const others = buildJobList({ jobs: rows.filter((r) => r.source_row_id !== row?.source_row_id), installs: [], hardware: [], headings: false });
+      const at = [...dealsOfJobs(others, { dealsOf, links, invoiceRows })].find(([, id]) => id === dealId)?.[0];
+      const job = at && others.find((j) => j.id === at);
+      if (!job && said === dealId) return dealId;
+      const name = await dealCustomer(supabase, dealId, [...new Set(byDeal.get(dealId).map((r) => r.qb_invoice_number).filter(Boolean).map(String))]);
+      throw job ? new Conflict(`#${number} is an invoice of ${name}, which is already the job ${nameOf({ job_name: job.name, origin: job.origin })}`, { job: { rowId: job.rowId } })
+        : new Conflict(`#${number} is an invoice of ${name}`, { deal: { id: dealId, name } });
+    };
+    // Says which deal a job is, or that it is not this one. A job typed in by hand has it written down like all its changes.
+    const setLink = async (row, dealId, status, basis) => {
+      const mine = must(await from('job_links').select('*').eq('job_ref', row.job_ref).eq('system', DEAL_SYSTEM));
+      const stamp = { decided_by: who, decided_at: now };
+      const other = status === 'confirmed' ? mine.filter((l) => l.status === 'confirmed' && l.external_id !== dealId) : [];
+      if (isTypedIn(row)) {
+        for (const l of other) await log(row.source_row_id, 'deal ', { [l.external_id]: l.status }, { [l.external_id]: 'rejected' });
+        await log(row.source_row_id, 'deal ', { [dealId]: mine.find((l) => l.external_id === dealId)?.status }, { [dealId]: status });
+      }
+      for (const l of other) must(await from('job_links').update({ status: 'rejected', ...stamp }).eq('job_ref', row.job_ref).eq('system', DEAL_SYSTEM).eq('external_id', l.external_id));
+      // Links are to the whole deal; which of its invoices are on the job is kept in dev_job_invoices.
+      return must(await from('job_links').upsert({ job_ref: row.job_ref, system: DEAL_SYSTEM, external_id: dealId, room: null, status, basis, ...stamp }, { onConflict: 'job_ref,system,external_id' })
+        .select('job_ref, external_id, room, status, basis, decided_by, decided_at').single());
+    };
+    const jobByRef = async (ref) => {
+      const rows = must(await from('production_jobs').select('*').eq('job_ref', ref).is('removed_at', null));
+      return rows.find((r) => r.origin === 'portal') ?? rows[0] ?? null;
+    };
+    const tidy = (fn) => { try { return fn(body); } catch (e) { return bad(e.message); } };
+    const takeNumberOff = async (row, r) => {
+      if (isTypedIn(row)) await log(row.source_row_id, `invoice ${r.invoice_number}.`, r, { removed_at: now });
+      must(await from('job_invoices').update({ removed_at: now }).eq('job_ref', row.job_ref).eq('invoice_number', r.invoice_number).is('removed_at', null));
     };
 
     if (action === 'ready') {
@@ -474,8 +598,11 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
       };
       const had = await existing();
       if (had) return already(had);
-      const deal = (await loadReady(supabase, tbl, dealId)).deals[0];
+      const { deals: [deal], jobs, invoiceRows } = await loadReady(supabase, tbl, dealId);
       if (!deal) return res.status(409).json({ error: 'This deal is a job already, or its deposit is not paid yet. Load the page again.' });
+      // Someone said that the job with this number is not this deal, but left the number on it.
+      const holder = jobs.find((j) => j.origin === 'portal' && !j.dealId && jobNumbers(j, invoiceRows).some((n) => deal.numbers.includes(n)));
+      if (holder) throw new Conflict(`One of its numbers is on the job ${nameOf({ job_name: holder.name, origin: 'portal' })}. Take the number or that job off first`);
       const row = portalJobRow(deal, globalThis.crypto.randomUUID());
       const { error } = await from('production_jobs').insert(row);
       if (error) { // the unique index on deal_id: a second tap got here first
@@ -485,6 +612,207 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
       }
       await saveDetails(row.source_row_id, { stage: 'shop' });
       return res.status(200).json({ rowId: row.source_row_id, created: true });
+    }
+
+    if (action === 'job-add') {
+      const job = cleanNewJob(body);
+      const find = async () => must(await from('production_jobs').select('*').eq('source_row_id', job.id).maybeSingle());
+      let row = await find();
+      let created = false;
+      if (!row) {
+        const all = await readNumbers();
+        row = all.rows.find((r) => r.source_row_id === job.id); // the same tap, twice
+        if (!row && job.number) {
+          await mustBeFree(job.number, all);
+          await askDeal(job.number, String(body.isDeal ?? ''), all);
+        } else if (!row && body.isNew !== true) {
+          const [raw, details] = await Promise.all([
+            readAll(supabase, tbl('sheet_rows_raw'), 'row_id, row_number', (q) => q.eq('sheet_key', 'production_status').order('row_id')), readAll(supabase, tbl('job_details'), 'job_row_id, stage', (q) => q.order('job_row_id')),
+          ]);
+          const list = applyStage(buildJobList({ jobs: withoutDoubles(all.rows, all.invoiceRows), installs: [], hardware: [], rowNumbers: new Map(raw.map((r) => [r.row_id, r.row_number])) }), { setup: true, details });
+          const like = likeJobs(job.customer, list.filter((j) => j.inShop === true || (j.origin === 'portal' && !j.dealId)));
+          if (like.length) throw new Conflict('There is a job with a name like this', { jobs: like.map((j) => ({ rowId: j.rowId, name: j.name, origin: j.origin })) });
+        }
+        if (!row) {
+          row = { ...portalJobRow({ numbers: job.number ? [job.number] : [], rooms: [] }, job.id), job_name: job.name };
+          if (all.rows.some((r) => r.job_ref === row.job_ref)) row.job_ref = `P-${job.id}`;
+          const { error } = await from('production_jobs').insert(row);
+          if (error && error.code !== '23505') throw new Error(error.message);
+          created = !error;
+          if (error) row = await find();
+          // Two people adding one number at the same moment: the first one keeps it.
+          const same = job.number ? must(await from('production_jobs').select('*').eq('job_number', job.number).is('removed_at', null)) : [];
+          const first = same.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || a.source_row_id.localeCompare(b.source_row_id))[0];
+          if (first && first.source_row_id !== job.id) {
+            await log(job.id, '', { removed_at: null }, { removed_at: now });
+            must(await from('production_jobs').update({ removed_at: now }).eq('source_row_id', job.id));
+            row = { ...row, removed_at: now };
+          }
+        }
+      }
+      if (!isTypedIn(row)) bad('id is not a new one');
+      if (row.removed_at) { // taken off, or someone else was first with the number
+        if (job.number) await mustBeFree(job.number, await readNumbers());
+        throw new Conflict('This job was taken off', { gone: true });
+      }
+      // Sent again after a lost answer: what is there stays, what is missing is made. Not when something else was typed since.
+      const days = must(await from('install_events').select('*').eq('source_row_id', job.id).maybeSingle());
+      const other = row.job_name !== job.name || (days && Object.keys(job.days).some((k) => (days[k] ?? null) !== job.days[k]));
+      if (other) throw new Conflict(`This job was added already, as ${nameOf(row)}. Open it to change it`, { job: { rowId: job.id } });
+      if (!days && (job.days.delivery_on || job.days.install_on)) await saveDays(row, job.days);
+      if (!must(await from('job_details').select('job_row_id').eq('job_row_id', job.id).maybeSingle())) {
+        const dealId = body.isDeal && job.number ? await askDeal(job.number, String(body.isDeal), await readNumbers(), row) : null;
+        if (dealId) await setLink(row, dealId, 'confirmed', 'invoice number');
+        await log(job.id, '', null, { job_name: row.job_name });
+        await saveDetails(job.id, { stage: 'shop' });
+      }
+      return res.status(200).json({ rowId: job.id, created });
+    }
+
+    if (action === 'job-days') {
+      const { confirmed, ...changes } = body.changes ?? {}; // confirmed: comes back with "Undo", as on a visit
+      const columns = cleanChanges('days', changes);
+      let yes = confirmed === undefined ? undefined : cleanBool(confirmed, 'confirmed');
+      const { row, hasDeal } = await byHand(body.rowId);
+      if (hasDeal) throw new Conflict('This job has a deal now. Set the date in Financial');
+      // The customer said yes to the old day.
+      if (yes === undefined && columns.delivery_on !== undefined) {
+        const [events, details] = [must(await from('install_events').select('*').eq('job_ref', row.job_ref).is('removed_at', null)), must(await from('job_details').select('*').eq('job_row_id', row.source_row_id).maybeSingle())];
+        const old = events.find((e) => e.source_row_id === row.source_row_id)?.delivery_on ?? null;
+        if (old !== columns.delivery_on && (details?.confirmed ?? events.some((e) => e.confirmed && !e.completed))) yes = false;
+      }
+      if (yes === false) await saveDetails(row.source_row_id, { confirmed: false });
+      await saveDays(row, columns);
+      if (yes) await saveDetails(row.source_row_id, { confirmed: true });
+      return res.status(200).json({ ok: true, ...(yes === undefined ? {} : { confirmed: yes }) });
+    }
+
+    if (action === 'job-remove') {
+      if (!isId(body.rowId)) bad('rowId is required');
+      const id = body.rowId;
+      const gone = must(await from('production_jobs').select('*').eq('source_row_id', id).maybeSingle());
+      if (gone?.removed_at && isTypedIn(gone)) return res.status(200).json({ removed: id }); // the answer was lost
+      const { row, hasDeal } = await byHand(id);
+      if (hasDeal) throw new Conflict('This job has a deal, so it stays');
+      const live = (name) => from(name).select('*').eq('job_row_id', id);
+      const [items, visits, orders, ticks, lists, days, numbers, twins] = (await Promise.all([
+        live('job_items').eq('list', 'punch').eq('done', false).is('removed_at', null), live('job_visits').is('done_at', null).is('removed_at', null), live('job_orders'),
+        live('job_step_ticks').eq('done', true), from('order_captures').select('id').eq('job_ref', row.job_ref).eq('status', 'saved').is('removed_at', null),
+        from('install_events').select('*').eq('source_row_id', id).is('removed_at', null), from('job_invoices').select('*').eq('job_ref', row.job_ref).is('removed_at', null),
+        from('production_jobs').select('source_row_id').eq('job_ref', row.job_ref).is('removed_at', null),
+      ])).map(must);
+      const coming = orders.filter((o) => !o.not_needed && (o.arrived_on ? o.short_note && !o.short_arrived_on : o.ordered_on || o.due_on));
+      const open = [
+        items.length && `${items.length} on the punch list`, visits.length && (visits.length > 1 ? `${visits.length} return visits` : 'a return visit'),
+        ...ORDER_KINDS.filter((k) => coming.some((o) => o.kind === k)).map((k) => `${ORDER_LABELS[k].toLowerCase()} still to come`),
+        lists.length && `${lists.length > 1 ? `${lists.length} parts lists` : 'a parts list'} (kept under Hardware, “No matching job”)`, ticks.length && 'work ticked in the shop',
+      ].filter(Boolean).join('; ');
+      if (open && body.seen !== open) throw new Conflict(`Still open on this job: ${open}`, { open });
+      // First what a later job with this number would get: its days, its other numbers and its parts lists. The job itself goes
+      // last, so stopping halfway never leaves any of them behind; when it cannot go, they come back.
+      const alone = twins.length < 2;
+      const back = [];
+      const off = async (field, name, narrow, change, undo) => {
+        await log(id, field, undo, change);
+        back.push(async () => { await log(id, field, change, undo); must(await narrow(from(name).update(undo))); });
+        must(await narrow(from(name).update(change)));
+      };
+      try {
+        const [on, gone_] = [{ removed_at: null }, { removed_at: now }];
+        if (days.length) await off('day.', 'install_events', (q) => q.eq('source_row_id', id), gone_, on);
+        for (const n of alone ? numbers : []) await off(`invoice ${n.invoice_number}.`, 'job_invoices', (q) => q.eq('id', n.id), gone_, on);
+        if (alone && lists.length && row.job_number) {
+          const ids = lists.map((l) => l.id);
+          const [to, was] = [{ job_ref: `P-${id.slice(0, 8)}` }, { job_ref: row.job_ref }];
+          await off('parts of the lists.', 'hardware_parts', (q) => q.in('order_source_row_id', ids), to, was);
+          await off('parts lists.', 'order_captures', (q) => q.in('id', ids), to, was);
+        }
+        await log(id, '', on, gone_);
+        must(await from('production_jobs').update({ removed_at: now, updated_at: now }).eq('source_row_id', id).is('deal_id', null));
+      } catch (e) {
+        // Only the answer of the last write may be lost. A job that is really gone must not get its days and numbers back.
+        if (must(await from('production_jobs').select('removed_at').eq('source_row_id', id).maybeSingle())?.removed_at) return res.status(200).json({ removed: id });
+        for (const undo of back.reverse()) await undo().catch(() => {});
+        throw e;
+      }
+      return res.status(200).json({ removed: id });
+    }
+
+    if (action === 'link-decide') {
+      const input = tidy(cleanDecision);
+      const row = await jobByRef(input.jobRef);
+      if (!row) return res.status(404).json({ error: 'Job not found' });
+      const confirm = input.decision === 'confirm';
+      const mine = must(await from('job_links').select('*').eq('job_ref', input.jobRef).eq('system', DEAL_SYSTEM).eq('status', 'confirmed'));
+      // Invoices added from a deal belong with that deal: changing the deal or unlinking takes them off the job. Invoices from
+      // the sheet or typed in stay, but a job typed in by hand gives back every later number of a deal that is not its own.
+      if (input.decision === 'unlink' || (confirm && !mine.some((l) => l.external_id === input.dealId))) {
+        must(await from('job_invoices').update({ removed_at: now }).eq('job_ref', input.jobRef).eq('source', 'deal').eq('is_primary', false).is('removed_at', null));
+      }
+      if (!confirm && isTypedIn(row)) {
+        const theirs = new Set((await readAll(supabase, 'payment_schedule', 'hubspot_deal_id, qb_invoice_number', (q) => q.eq('hubspot_deal_id', input.dealId))).map((r) => String(r.qb_invoice_number)));
+        const numbers = must(await from('job_invoices').select('*').eq('job_ref', row.job_ref).is('removed_at', null));
+        for (const r of numbers.filter((x) => theirs.has(String(x.invoice_number)) && x.invoice_number !== row.job_number)) await takeNumberOff(row, r);
+      }
+      return res.status(200).json({ link: await setLink(row, input.dealId, confirm ? 'confirmed' : 'rejected', input.basis) });
+    }
+
+    if (action === 'invoice-edit') {
+      const input = tidy(cleanInvoiceEdit);
+      const row = await jobByRef(input.jobRef);
+      if (!row) return res.status(404).json({ error: 'Job not found' });
+      const own_ = row.ref_is_temp ? null : String(row.job_number);
+      let rows = must(await from('job_invoices').select('*').eq('job_ref', input.jobRef).is('removed_at', null));
+      // The database keeps a number on one job. When it says no, the reason is said in words.
+      const put = async (list) => {
+        const { error } = await from('job_invoices').upsert(list.map((r) => ({ job_ref: input.jobRef, added_by: who, added_at: now, removed_at: null, ...r })), { onConflict: 'job_ref,invoice_number' });
+        if (!error) return;
+        if (error.code !== '23505') throw new Error(error.message);
+        const all = await readNumbers();
+        for (const r of list) await mustBeFree(plainNumber(r.invoice_number), all, input.jobRef);
+        throw new Conflict('That number was just put on another job. Load the page again');
+      };
+      const has = (n) => (rows.length ? rows.some((r) => String(r.invoice_number) === n) : own_ === n); // its own number can be taken off and put back
+      const numbers = input.op === 'add' ? [...new Set(input.numbers.map(plainNumber))].filter((n) => n && !has(n)) : input.numbers;
+      let dealId = null;
+      if (input.op === 'add') {
+        if (!numbers.length && !input.numbers.some((n) => has(plainNumber(n)))) bad('Invoice numbers are digits only, e.g. 1235');
+        const all = numbers.length ? await readNumbers() : null;
+        for (const n of numbers) await mustBeFree(n, all, input.jobRef);
+        if (isTypedIn(row)) for (const n of numbers) dealId = await askDeal(n, String(body.isDeal ?? ''), all, row) ?? dealId;
+      }
+      if (rows.length === 0 && own_) {
+        await put([{ invoice_number: own_, is_primary: true, source: 'sheet' }]);
+        rows = [{ invoice_number: own_, is_primary: true }];
+      }
+      const primary = rows.find((r) => r.is_primary)?.invoice_number ?? null;
+      if (input.op === 'add') {
+        if (isTypedIn(row)) for (const n of numbers) await log(row.source_row_id, 'invoice ', {}, { [n]: 'added' });
+        if (numbers.length) await put(numbers.map((n, i) => ({ invoice_number: n, is_primary: !primary && i === 0, source: input.source })));
+        if (dealId) await setLink(row, dealId, 'confirmed', 'invoice number');
+        return res.status(200).json({ ok: true, added: numbers });
+      }
+      const [number] = numbers;
+      const at = rows.find((r) => String(r.invoice_number) === number);
+      if (!at) return res.status(404).json({ error: `#${number} is not on this job` });
+      if (input.op === 'remove') {
+        // A job typed in by hand can lose its only number again: it was the wrong one. A deal it brought along goes with it.
+        const only = rows.length === 1 && isTypedIn(row) && number !== own_;
+        if (String(primary) === number && !only) return res.status(400).json({ error: rows.length > 1 ? 'Make another invoice the primary first' : 'This is the job’s own number, so it stays' });
+        if (isTypedIn(row)) {
+          const deals = new Set((await readAll(supabase, 'payment_schedule', 'hubspot_deal_id, qb_invoice_number', (q) => q.eq('qb_invoice_number', number))).map((r) => r.hubspot_deal_id));
+          const mine = must(await from('job_links').select('*').eq('job_ref', row.job_ref).eq('system', DEAL_SYSTEM).eq('status', 'confirmed'));
+          for (const l of mine.filter((x) => x.basis === 'invoice number' && deals.has(x.external_id))) await setLink(row, l.external_id, 'rejected', l.basis);
+        }
+        await takeNumberOff(row, at);
+        return res.status(200).json({ ok: true, removed: number });
+      }
+      // primary: clear the old one first (an index allows one live primary per job).
+      if (String(primary) !== number) {
+        must(await from('job_invoices').update({ is_primary: false }).eq('job_ref', input.jobRef).eq('is_primary', true).is('removed_at', null));
+        must(await from('job_invoices').update({ is_primary: true }).eq('job_ref', input.jobRef).eq('invoice_number', number).is('removed_at', null));
+      }
+      return res.status(200).json({ ok: true, primary: number });
     }
 
     if (action === 'job-details') {
@@ -594,8 +922,9 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
         if ((visit.job_row_id ?? null) !== (tie ? null : body.rowId)) moved();
         if (tie) {
           const job = must(await from('production_jobs').select('*').eq('source_row_id', to).maybeSingle());
-          const started = job && !job.removed_at ? must(await from('production_jobs').select('*').eq('origin', 'portal').is('removed_at', null)) : [];
-          if (!job || job.removed_at || !withoutDoubles([...started.filter((r) => r.source_row_id !== to), job]).includes(job)) throw new Conflict('That job is not in the list any more. Pick another one.');
+          const [started, invoiceRows] = job && !job.removed_at
+            ? [must(await from('production_jobs').select('*').eq('origin', 'portal').is('removed_at', null)), await readAll(supabase, tbl('job_invoices'), 'id, job_ref, invoice_number, removed_at', (q) => q.is('removed_at', null).order('id'))] : [[], []];
+          if (!job || job.removed_at || !withoutDoubles([...started.filter((r) => r.source_row_id !== to), job], invoiceRows).includes(job)) throw new Conflict('That job is not in the list any more. Pick another one.');
         }
         await log(body.rowId, `visit ${body.id}.`, visit, { job_row_id: to });
         // The visit goes first, and only from where it was seen: its list is read as being where the visit is (readPortal), so
@@ -674,7 +1003,7 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
     return res.status(200).json({ ...out, added: todo.length });
   } catch (e) {
     if (e instanceof BadInput) return res.status(400).json({ error: e.message });
-    if (e instanceof Conflict) return res.status(409).json({ error: e.message });
+    if (e instanceof Conflict) return res.status(409).json({ error: e.message, ...e.more });
     if (isMissingTable(e)) return res.status(409).json({ error: 'Setup is needed first (db/production/014)' });
     return res.status(502).json({ error: String(e.message ?? e) });
   }

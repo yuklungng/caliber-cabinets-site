@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { uploadTo } from './vendorLib.js';
 import { captureCall } from './captureLib.js';
 import PartDetail from './PartDetail.jsx';
+import { refText } from './jobRules.js';
 // Pure helpers shared with the server's reader (no imports, no Node APIs).
 import { splitPart, guessVendor, vendorKey } from '../../../api/_lib/ocr/rules.js';
 
@@ -113,7 +114,7 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
 
   const grouped = jobs.some((j) => 'recent' in j);
   const jobOptions = useMemo(() => (grouped ? jobs : [...jobs].sort((a, b) => String(b.jobRef).localeCompare(String(a.jobRef), undefined, { numeric: true }))), [jobs, grouped]);
-  const jobOption = (j) => <option key={j.id} value={j.jobRef}>{j.jobRef}{j.name ? ` – ${j.name}` : ''}</option>;
+  const jobOption = (j) => <option key={j.id} value={j.jobRef}>{refText(j.jobRef)}{j.name ? ` – ${j.name}` : ''}</option>;
 
   async function loadOpen() {
     try { setOpen((await captureCall('captures')).captures); } catch (e) { setErr(e.message); }
@@ -204,7 +205,7 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
     try {
       const lines = rows.map((r) => ({ qty: r.qty.trim() === '' ? null : Number(r.qty), text: r.text, raw: r.raw, partId: r.match?.id ?? null, how: r.match?.how ?? null }));
       const { saved } = await captureCall('capture-save', { body: { id: cap.id, jobRef, lines } });
-      setDone(`Saved ${saved.lines} line${saved.lines === 1 ? '' : 's'} to ${saved.jobRef}.`);
+      setDone(`Saved ${saved.lines} line${saved.lines === 1 ? '' : 's'} to ${/^P-/.test(saved.jobRef) ? jobs.find((j) => j.jobRef === saved.jobRef)?.name ?? 'the job' : saved.jobRef}.`);
       setCap(null); setRows([]); setStage('home'); loadOpen(); onSaved?.();
     } catch (ex) { setErr(ex.message); } finally { setSaving(false); }
   }
@@ -335,7 +336,7 @@ export default function CaptureView({ jobs, onClose, onSaved, closeLabel = 'Back
           {open.map((c) => (
             <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: '8px', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '8px 10px', marginBottom: '6px' }}>
               <div style={{ flex: 1, minWidth: 0, fontSize: '13px', color: '#374151' }}>
-                <div style={{ fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.firstLine || c.jobRef || 'Not read yet'}</div>
+                <div style={{ fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.firstLine || (c.jobRef && refText(c.jobRef)) || 'Not read yet'}</div>
                 <div style={{ color: '#6b7280', fontSize: '12px' }}>
                   {when(c.createdAt)} · {c.createdBy}
                   {c.status === 'review' && ` · ${c.lineCount} lines`}

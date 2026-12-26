@@ -1,17 +1,21 @@
 // Checks jobs kept in the portal (db/production/014) on made-up rows and a made-up database. Run: node scripts/test-production-portal.mjs
 import assert from 'node:assert/strict';
 import {
-  PORTAL_STEPS, applyPortal, applyStage, arrivedChange, cleanChanges, goneJobs, handlePortal, isMissingTable, looseVisits, maybeSameJob, orderLine,
+  PORTAL_STEPS, applyPortal, applyStage, arrivedChange, cleanChanges, goneJobs, handlePortal, isMissingTable, looseVisits, maybeSameJobs, orderLine,
   portalAliases, portalJobRow, punchFrom, readPortal, readyDeals, seedOrder, sheetLine, shopToday, splitContact, withPortalLinks, withoutDoubles,
 } from '../api/_lib/productionPortal.js';
+import { addFinanceDates, jobNumbers } from '../api/_lib/productionDates.js';
+import { orderJobsForPicker } from '../api/_lib/productionCapture.js';
+import { invoiceAliases, resolveLinks, scheduleGroups } from '../api/_lib/productionLinks.js';
 import { buildJobList, shapeForShop } from '../api/_lib/productionJobs.js';
-import { productionJobFrom, writeNormalized } from '../api/_lib/productionNormalize.js';
+import { installEventFrom, productionJobFrom, writeNormalized } from '../api/_lib/productionNormalize.js';
 import { followPairs, movePortalData, sameJobKey } from '../api/_lib/productionFollow.js';
 import { buildRecords } from '../api/_lib/productionSync.js';
 import { shopMayCall } from '../api/_lib/auth.js';
 import { SHOP_ACTIONS } from '../api/_lib/production.js';
 import { WOOD, activeJobs, dueInfo, jobNeeds, jobStations, orderLines, orderSeen, orderState, stepBlocked } from '../src/components/production/shopStages.js';
-import { addressOf, findJobs, missingOf, notSavedText, officeSections, placesOf, shortDealName, suggestJobs } from '../src/components/production/jobRules.js';
+import { addressOf, findJobs, isByHand, isInstalled, missingOf, nameParts, notSavedText, officeSections, placesOf, shortDealName, suggestJobs, withOwnDay } from '../src/components/production/jobRules.js';
+import { createAddForm } from '../src/components/production/addJobForm.js';
 import { createQueue, dropVisit, placeItem, placeVisit, typedDay, waitingValue, whoseChange } from '../src/components/production/saveQueue.js';
 
 delete process.env.HUBSPOT_ACCESS_TOKEN;
@@ -27,6 +31,7 @@ const row = (n, over) => ({ id: uid(n), source_row_id: uid(n), job_ref: `#${n}`,
 const EMPTY = { setup: true, details: [], orders: [], visits: [], items: [] };
 const listOf = (rows, portal = EMPTY, more = {}) => applyPortal(applyStage(buildJobList({ jobs: rows, installs: [], hardware: [], ...more }), portal), portal);
 
+let clock = 1;
 // A small database with the calls the handler makes. Tables left out do not exist.
 function database(tables) {
   const from = (name) => {
@@ -39,8 +44,9 @@ function database(tables) {
       let out;
       if (q.op === 'insert') {
         const rows = [q.rows].flat();
-        if (name === 'dev_production_jobs' && rows.some((r) => t.some((x) => x.deal_id === r.deal_id && !x.removed_at))) return { data: null, error: { code: '23505', message: 'duplicate key' } };
-        t.push(...rows.map((r) => ({ removed_at: null, id: r.id ?? t.length + 1, ...r }))); out = rows;
+        if (name === 'dev_production_jobs' && rows.some((r) => t.some((x) => x.source_row_id === r.source_row_id || (r.deal_id && x.deal_id === r.deal_id && !x.removed_at)))) return { data: null, error: { code: '23505', message: 'duplicate key' } };
+        if (name === 'dev_production_jobs' || name === 'dev_install_events') rows.forEach((r) => assert.equal(r.ref_is_temp, !r.job_number, 'the check of the table'));
+        t.push(...rows.map((r) => ({ removed_at: null, created_at: String(clock++).padStart(9, '0'), id: r.id ?? t.length + 1, ...r }))); out = rows;
       } else if (q.op === 'upsert') {
         const keys = q.opt.onConflict.split(',');
         out = [q.rows].flat().flatMap((r) => {
@@ -68,7 +74,7 @@ function database(tables) {
 }
 const fresh = (over = {}) => database({
   dev_production_jobs: [], dev_sheet_rows_raw: [], dev_job_invoices: [], dev_job_links: [], dev_hardware_orders: [], dev_order_captures: [],
-  dev_job_details: [], dev_job_orders: [], dev_job_visits: [], dev_job_items: [], dev_job_changes: [],
+  dev_job_details: [], dev_job_orders: [], dev_job_visits: [], dev_job_items: [], dev_job_changes: [], dev_install_events: [], dev_job_step_ticks: [],
   payment_schedule: deal('11', '7001', { delivery_date: '2027-02-01' }), qb_txn: [{ txn_type: 'Invoice', doc_number: '7001', customer_id: 'c1' }], qb_customer: [{ id: 'c1', display_name: 'Sample Person' }], ...over,
 });
 async function call(db, action, body, { method = body ? 'POST' : 'GET', mode = 'dev' } = {}) {
@@ -94,10 +100,10 @@ await check('ready: a deal under an old number is taken through its customer in 
   const more = { schedule: deal('11', '7001'), customerInvoices: new Map([['6900', ['6900', '7001']]]) };
   assert.equal(readyDeals({ jobs: old(true), ...more }).length, 0);
   assert.equal(readyDeals({ jobs: old(false), ...more }).length, 1);
-  assert.equal(maybeSameJob({ name: 'Someone Else' }, { jobs: old(false), matched: new Map(), customerNumbers: ['6900', '7001'] }).jobRef, '#6900');
+  assert.equal(maybeSameJobs({ name: 'Someone Else' }, { jobs: old(false), matched: new Map(), customerNumbers: ['6900', '7001'] }).maybe[0].jobRef, '#6900');
   const noNumber = [{ id: 1, isTemp: true, inShop: true, jobRef: 'T27-X', name: '#   - Ann Sampleton ( Bath )' }];
-  assert.equal(maybeSameJob({ name: 'Bob Sampleton' }, { jobs: noNumber, matched: new Map() }).jobRef, 'T27-X');
-  assert.equal(maybeSameJob({ name: 'Bob Other' }, { jobs: noNumber, matched: new Map() }), null);
+  assert.equal(maybeSameJobs({ name: 'Bob Sampleton' }, { jobs: noNumber, matched: new Map() }).maybe[0].jobRef, 'T27-X');
+  assert.deepEqual(maybeSameJobs({ name: 'Bob Other' }, { jobs: noNumber, matched: new Map() }).maybe, []);
 });
 
 await check('starting a job: twice in a row, or at the same time, makes one job', async () => {
@@ -799,6 +805,421 @@ await check('what was not saved: whose it is, and each reason once', () => {
   assert.equal(text([1, 2, 3, 4, 5, 6].map((n) => f('Dov', `Field ${n}`))), 'Not saved. Dov: 6 changes. No connection.');
   assert.equal(text([f('A', 'x'), f('B', 'x'), f('C', 'x'), f(undefined, 'x')]), 'Not saved. x; C: x and 2 more customers. No connection.');
   assert.equal(text([f('Dov', 'New hinge.'), f('Dov', 'Address')]), 'Not saved. Dov: New hinge, Address. No connection.');
+});
+
+// ---- Add a job ----
+const NEW = { id: uid(901), customer: 'Mia Mockworth', work: 'Repair drawer', number: '7100', deliveryOn: '2027-02-10', installOn: null };
+const NO_DEALS = { payment_schedule: [], qb_txn: [], qb_customer: [] };
+const jobsIn = (db) => db.tables.dev_production_jobs.filter((r) => !r.removed_at);
+const fieldsOf = (db) => db.tables.dev_job_changes.map((c) => c.field);
+/** The list as the jobs action builds it. */
+async function listFrom(db) {
+  const t = db.tables;
+  const live = (rows) => structuredClone(rows.filter((r) => !r.removed_at));
+  const portal = await readPortal(db, (n) => `dev_${n}`);
+  const jobs = withoutDoubles(live(t.dev_production_jobs), t.dev_job_invoices);
+  const list = applyStage(buildJobList({ jobs, installs: live(t.dev_install_events), hardware: [] }), portal);
+  const dated = await addFinanceDates(db, list, { linksTable: 'dev_job_links', invoiceRows: live(t.dev_job_invoices) });
+  return applyPortal([...dated, ...await goneJobs(db, (n) => `dev_${n}`, dated, portal, t.dev_job_step_ticks)], portal);
+}
+const link = (jobRef, dealId, status = 'confirmed') => ({ id: `${jobRef}${dealId}`, job_ref: jobRef, system: 'hubspot_deal', external_id: dealId, status, decided_at: '2027-01-01' });
+
+await check('add a job: sent twice, at once or later, it is one job, in the shop with its day, and all is written down', async () => {
+  const db = fresh(NO_DEALS);
+  const [a, b] = await Promise.all([call(db, 'job-add', NEW), call(db, 'job-add', NEW)]);
+  assert.deepEqual([a.code, b.code, a.body.rowId, b.body.rowId], [200, 200, NEW.id, NEW.id]);
+  const logged = db.tables.dev_job_changes.length;
+  assert.deepEqual((await call(db, 'job-add', NEW)).body, { rowId: NEW.id, created: false });
+  assert.equal(db.tables.dev_job_changes.length, logged, 'the third time writes nothing');
+  assert.deepEqual([jobsIn(db).length, db.tables.dev_install_events.length], [1, 1]);
+  const [made] = jobsIn(db);
+  assert.deepEqual([made.job_ref, made.job_number, made.ref_is_temp, made.job_name, made.origin, made.deal_id], ['#7100', '7100', false, '# 7100 - Mia Mockworth ( Repair drawer )', 'portal', null]);
+  for (const f of ['job_name', 'stage', 'day.delivery_on']) assert.ok(fieldsOf(db).includes(f), f);
+  const [job] = await listFrom(db);
+  assert.deepEqual([job.stage, job.inShop, job.hasDeal, isByHand(job)], ['shop', true, false, true]);
+  assert.deepEqual(dueInfo(job, TODAY).on, '2027-02-10');
+  assert.equal(activeJobs([shapeForShop(job)], TODAY).length, 1);
+});
+
+await check('add a job: stopping anywhere and trying again finishes it', async () => {
+  for (const broken of ['dev_job_changes', 'dev_install_events', 'dev_job_details']) {
+    const db = fresh(NO_DEALS);
+    db.tables[broken] = new Error('down');
+    assert.equal((await call(db, 'job-add', NEW)).code, 502, broken);
+    db.tables[broken] = [];
+    assert.equal((await call(db, 'job-add', NEW)).code, 200, broken);
+    assert.deepEqual([jobsIn(db).length, db.tables.dev_install_events[0].delivery_on, db.tables.dev_job_details[0].stage], [1, '2027-02-10', 'shop'], broken);
+    assert.ok(['job_name', 'stage', 'day.delivery_on'].every((f) => fieldsOf(db).includes(f)), broken);
+  }
+  // Saved, the answer lost, then something else typed: never said to be saved as typed.
+  const db = fresh(NO_DEALS);
+  await call(db, 'job-add', NEW);
+  for (const over of [{ customer: 'Mia Other' }, { deliveryOn: '2027-02-11' }]) {
+    const r = await call(db, 'job-add', { ...NEW, ...over });
+    assert.deepEqual([r.code, r.body.job.rowId], [409, NEW.id]); assert.match(r.body.error, /added already, as Mia Mockworth, Repair drawer/);
+  }
+  // A late retry does not put a finished job back.
+  await call(db, 'job-details', { rowId: NEW.id, changes: { stage: 'finished' } }); await call(db, 'job-add', NEW);
+  assert.equal(db.tables.dev_job_details[0].stage, 'finished');
+});
+
+await check('add a job: a number that is on a job already is refused, with the job that has it', async () => {
+  const extra = { id: 1, job_ref: '#6900', invoice_number: '7100', is_primary: false, removed_at: null };
+  const cases = [
+    [{ dev_production_jobs: [row(7100)] }, uid(7100)],
+    [{ dev_production_jobs: [row(6900)], dev_job_invoices: [extra] }, uid(6900)],
+    [{ dev_production_jobs: [row(6900, { job_name: '# 6900 / 7100 - Sample Person' })] }, uid(6900)],
+  ];
+  for (const [over, holder] of cases) {
+    const db = fresh({ ...NO_DEALS, ...over });
+    const r = await call(db, 'job-add', NEW);
+    assert.deepEqual([r.code, r.body.job.rowId, jobsIn(db).length, db.tables.dev_job_changes.length], [409, holder, 1, 0]);
+    assert.match(r.body.error, /#7100 is already on the job Sample Person/);
+  }
+  assert.equal((await call(fresh({ ...NO_DEALS, dev_production_jobs: [row(7100, { removed_at: 'x' })] }), 'job-add', NEW)).code, 200, 'one that is gone does not hold the number');
+  // Two people at the same moment.
+  const db = fresh(NO_DEALS);
+  const both = await Promise.all([call(db, 'job-add', NEW), call(db, 'job-add', { ...NEW, id: uid(900) })]);
+  assert.deepEqual(both.map((r) => r.code).sort(), [200, 409]);
+  assert.equal(jobsIn(db).length, 1);
+  assert.equal((await listFrom(db)).length, 1, 'and nothing under "No longer on the sheet"');
+});
+
+await check('add a job without a number: its own label, and everything that reads labels copes', async () => {
+  const db = fresh(NO_DEALS);
+  const ids = ['aaaaaaaa-0000-4000-8000-000000000001', 'bbbb1234-0000-4000-8000-000000000001', 'bbbb1234-0000-4000-8000-000000000002'];
+  for (const [i, id] of ids.entries()) assert.equal((await call(db, 'job-add', { id, customer: `Mia Mock${'abc'[i]}orth`, isNew: true })).code, 200);
+  const refs = jobsIn(db).map((r) => r.job_ref);
+  assert.deepEqual(refs.slice(0, 2), ['P-aaaaaaaa', 'P-bbbb1234']); assert.equal(new Set(refs).size, 3);
+  assert.ok(jobsIn(db).every((r) => r.ref_is_temp && r.job_number === null));
+  const list = await listFrom(db);
+  assert.equal(activeJobs(list, TODAY).length, 3);
+  assert.deepEqual(findJobs('1234', [{ ...list[1], jobRef: 'P-x' }]), []); assert.deepEqual(suggestJobs('1234', list), [], 'digits of a label are no number');
+  assert.equal(orderJobsForPicker([{ id: 1, job_ref: refs[0], job_name: 'x', job_number: null }])[0].recent, true);
+  // The number is given later (invoice-edit): the deal, the sheet's own row and its schedule find the job by it.
+  db.tables.dev_job_invoices.push({ id: 1, job_ref: refs[0], invoice_number: '7001', is_primary: true, source: 'manual', removed_at: null });
+  db.tables.payment_schedule = deal('11', '7001', { delivery_date: '2027-03-01' });
+  assert.equal((await call(db, 'ready')).body.deals.length, 0);
+  assert.equal((await listFrom(db)).find((j) => j.jobRef === refs[0]).installs[0].deliveryOn, '2027-03-01');
+  db.tables.dev_production_jobs.push(row(7001));
+  assert.equal((await listFrom(db)).length, 3, 'typed on the sheet as well: once');
+  assert.equal(invoiceAliases(db.tables.dev_job_invoices, new Set(refs)).get('#7001'), refs[0]);
+  assert.equal((await call(db, 'job-add', { ...NEW, number: '7001' })).code, 409);
+  assert.equal(nameParts({ name: 'Mia Mockworth', primaryInvoice: '7001' }).number, '7001');
+});
+
+await check('add a job: what is not right is refused, and the shop sign-in never may', async () => {
+  const db = fresh(NO_DEALS);
+  const code = async (over) => (await call(db, 'job-add', { ...NEW, ...over })).code;
+  for (const over of [{ id: 'x' }, { customer: ' ' }, { customer: '# 7001 Mia' }, { number: '12' }, { number: '7100a' }, { number: 7100 }, { deliveryOn: '2027-02-31' }, { installOn: 'soon' }]) assert.equal(await code(over), 400, JSON.stringify(over));
+  assert.equal(jobsIn(db).length, 0);
+  for (const action of ['job-add', 'job-days', 'job-remove']) {
+    assert.equal(SHOP_ACTIONS.includes(action), false);
+    assert.equal(shopMayCall({ method: 'POST', url: '/api/admin-settings', query: { resource: 'production', action } }), false);
+    assert.equal((await call(db, action, null, { method: 'GET' })).code, 405);
+    assert.equal((await call(db, action, NEW, { mode: 'live' })).code, 403);
+  }
+  assert.equal(await code({ number: ' #7100 ', customer: 'Mia (Mock) Worth' }), 200);
+  assert.equal(jobsIn(db)[0].job_name, '# 7100 - Mia Mock Worth ( Repair drawer )');
+});
+
+await check('the deposit is paid later: by number it is the same job, and Financial decides the days', async () => {
+  const db = fresh();
+  const deals = db.tables.payment_schedule; db.tables.payment_schedule = [];
+  assert.equal((await call(db, 'job-add', { ...NEW, number: '7001' })).code, 200);
+  db.tables.payment_schedule = deals;
+  assert.equal((await call(db, 'ready')).body.deals.length, 0);
+  assert.equal((await call(db, 'job-start', { dealId: '11' })).code, 409);
+  const [job] = await listFrom(db);
+  assert.deepEqual([job.hasDeal, job.installs.length, job.installs[0].deliveryOn, job.installs[0].fromFinance], [true, 1, '2027-02-01', true]);
+  assert.equal((await call(db, 'job-days', { rowId: NEW.id, changes: { installOn: '2027-02-12' } })).code, 409);
+  assert.equal((await call(db, 'job-remove', { rowId: NEW.id })).code, 409, 'a job with a deal stays');
+});
+
+await check('the deposit is paid later, no number: it is asked, and after "same" Financial decides the days', async () => {
+  const db = fresh({ dev_production_jobs: [row(6900)], qb_txn: [{ txn_type: 'Invoice', doc_number: '7001', customer_id: 'c1' }, { txn_type: 'Invoice', doc_number: '6900', customer_id: 'c1' }] });
+  await call(db, 'job-add', { ...NEW, customer: 'Sampel Person', number: '' });
+  const ask = async () => (await call(db, 'ready')).body.deals.map((d) => d.maybe.map((m) => m.jobRef));
+  const ref = jobsIn(db)[1].job_ref;
+  assert.deepEqual(await ask(), [[ref, '#6900']], 'an old job of the customer does not push it out');
+  await call(db, 'job-details', { rowId: NEW.id, changes: { stage: 'finished' } });
+  assert.deepEqual(await ask(), [[ref, '#6900']], 'also when the job is finished before the deposit is paid');
+  db.tables.dev_job_links.push(link(ref, '11'));
+  assert.deepEqual(await ask(), []);
+  const mine = async () => (await listFrom(db)).find((j) => j.rowId === NEW.id);
+  assert.deepEqual([(await mine()).installs.map((e) => [e.deliveryOn, e.fromFinance])], [[['2027-02-01', true]]]);
+  db.tables.payment_schedule.forEach((r) => { r.delivery_date = null; });
+  assert.equal((await mine()).installs[0].deliveryOn, '2027-02-10', 'no date there yet: the one typed stays in sight');
+  assert.equal(missingOf({ ...(await mine()), hasDeal: true, stage: 'shop' }, TODAY).some((m) => m.key === 'date'), false);
+});
+
+await check('a deal is never offered a job that has its own, and a repair does not swallow the customer\'s deal', async () => {
+  const db = fresh({ dev_production_jobs: [row(6999, { origin: 'portal', deal_id: '99' })], qb_txn: ['7001', '7100', '6999'].map((n) => ({ txn_type: 'Invoice', doc_number: n, customer_id: 'c1' })) });
+  await call(db, 'job-add', { ...NEW, customer: 'Other Name' });
+  const { deals } = (await call(db, 'ready')).body;
+  assert.deepEqual(deals.map((d) => [d.dealId, d.maybe.map((m) => m.jobRef)]), [['11', ['#7100']]]);
+  assert.equal((await listFrom(db)).find((j) => j.jobRef === '#7100').hasDeal, false);
+});
+
+await check('days on the job page: set, changed, cleared, and loading the sheets leaves them and the job alone', async () => {
+  const db = fresh(NO_DEALS);
+  await call(db, 'job-add', { ...NEW, deliveryOn: null });
+  assert.equal(db.tables.dev_install_events.length, 0);
+  const days = async (changes) => { assert.equal((await call(db, 'job-days', { rowId: NEW.id, changes })).code, 200); const [j] = await listFrom(db); return [j.installs[0]?.deliveryOn ?? null, j.installs[0]?.installOn ?? null]; };
+  assert.deepEqual(await days({ deliveryOn: '2027-02-10' }), ['2027-02-10', null]);
+  assert.deepEqual(await days({ installOn: '2027-02-12' }), ['2027-02-10', '2027-02-12']);
+  assert.deepEqual(await days({ deliveryOn: null }), [null, '2027-02-12']);
+  const before = structuredClone([db.tables.dev_production_jobs[0], db.tables.dev_install_events[0]]);
+  // A whole load of both sheets, with other jobs, one of them with a schedule row under the same number.
+  const { origin: _o, deal_id: _d, id: _i, ...sheetJob } = row(6);
+  await writeNormalized({ supabase: db, table: 'dev_production_jobs', rows: [sheetJob] });
+  const event = installEventFrom({ row_id: uid(77), raw: { cells: { 'Job Name': '# 7100 - Mia Mockworth', 'Install Date': '01/20/2027' }, job_number: '7100' }, removed_at: null });
+  const w = await writeNormalized({ supabase: db, table: 'dev_install_events', rows: [event] });
+  assert.equal(w.inserted, 1);
+  assert.deepEqual([db.tables.dev_production_jobs[0], db.tables.dev_install_events[0]], before);
+  db.tables.dev_install_events[1].install_on = '2027-01-20';
+  assert.deepEqual((await listFrom(db)).find((j) => j.rowId === NEW.id).installs.map((e) => e.installOn), ['2027-02-12'], 'the day typed here wins over the schedule sheet');
+  db.tables.dev_install_events.pop();
+  assert.deepEqual(await days({ installOn: null }), [null, null]);
+  assert.deepEqual(missingOf((await listFrom(db)).find((j) => j.rowId === NEW.id), TODAY).filter((m) => m.key === 'date').map((m) => m.text), ['Set the day']);
+  assert.equal(fieldsOf(db).filter((f) => f.startsWith('day.')).length, 4);
+  assert.equal((await call(fresh({ ...NO_DEALS, dev_production_jobs: [row(1)] }), 'job-days', { rowId: uid(1), changes: { installOn: '2027-02-12' } })).code, 409, 'not for a job of the sheet');
+  // What the page shows before the list is read again.
+  const j = withOwnDay({ installs: [] }, { deliveryOn: '2027-02-10' });
+  assert.deepEqual(withOwnDay(j, { installOn: '2027-02-12' }).installs.map((e) => [e.own, e.deliveryOn, e.installOn]), [[true, '2027-02-10', '2027-02-12']]);
+});
+
+await check('take a job off: says what is open, then it is gone everywhere, and its number is free again', async () => {
+  const db = fresh(NO_DEALS);
+  await call(db, 'job-add', NEW);
+  db.tables.dev_job_invoices.push({ id: 1, job_ref: '#7100', invoice_number: '7101', is_primary: false, removed_at: null });
+  await call(db, 'item-save', { id: uid(1), rowId: NEW.id, text: 'pull' }); await call(db, 'visit-save', { id: uid(2), rowId: NEW.id });
+  await call(db, 'order-save', { rowId: NEW.id, kind: 'hardware', changes: { orderedOn: '2026-01-02' } });
+  const off = (seen) => call(db, 'job-remove', { rowId: NEW.id, seen });
+  const first = await off();
+  assert.deepEqual([first.code, first.body.open], [409, '1 on the punch list; a return visit; hardware still to come']);
+  await call(db, 'item-save', { id: uid(3), rowId: NEW.id, text: 'door' });
+  assert.equal((await off(first.body.open)).code, 409, 'something came in since: it is said again');
+  assert.equal(jobsIn(db).length, 1);
+  assert.equal((await off('2 on the punch list; a return visit; hardware still to come')).code, 200);
+  assert.deepEqual([jobsIn(db).length, (await listFrom(db)).length, looseVisits(await readPortal(db, (n) => `dev_${n}`)).length], [0, 0, 0]);
+  for (const f of ['removed_at', 'day.removed_at', 'invoice 7101.removed_at']) assert.ok(fieldsOf(db).includes(f), f);
+  const logged = fieldsOf(db).length;
+  assert.equal((await off()).code, 200); assert.equal(fieldsOf(db).length, logged, 'saying it twice is fine');
+  for (const [action, body] of [['job-add', NEW], ['job-details', { rowId: NEW.id, changes: { note: 'x' } }], ['job-days', { rowId: NEW.id, changes: { installOn: null } }], ['order-arrived', { rowId: NEW.id, kind: 'doors', done: true }]]) {
+    const r = await call(db, action, body); assert.deepEqual([r.code, r.body.error], [409, 'This job was taken off'], action);
+  }
+  assert.equal((await call(db, 'job-add', { ...NEW, id: uid(902), deliveryOn: null })).code, 200);
+  assert.deepEqual((await listFrom(db)).map((j) => [j.rowId, j.installs.length]), [[uid(902), 0]]);
+});
+
+await check('take a job off: never one of the sheet or of a deal, and stopping halfway is finished the next time', async () => {
+  const db = fresh({ ...NO_DEALS, dev_production_jobs: [row(1), row(2, { origin: 'portal', deal_id: '5' })] });
+  assert.equal((await call(db, 'job-remove', { rowId: uid(1) })).code, 409); assert.equal((await call(db, 'job-remove', { rowId: uid(2) })).code, 409);
+  assert.equal(jobsIn(db).length, 2);
+  await call(db, 'job-add', NEW);
+  const real = db.from; // the write to the days fails once
+  db.from = (n) => { const api = real(n); if (n === 'dev_install_events') { const u = api.update; api.update = (r) => { u(r); api.then = (ok) => ok({ data: null, error: { message: 'down' } }); return api; }; } return api; };
+  assert.equal((await call(db, 'job-remove', { rowId: NEW.id })).code, 502);
+  db.from = real;
+  assert.equal((await call(db, 'job-remove', { rowId: NEW.id })).code, 200);
+  assert.ok(db.tables.dev_install_events[0].removed_at);
+});
+
+const REF = 'P-aaaaaaaa';
+const NONUM = { id: 'aaaaaaaa-0000-4000-8000-000000000001', customer: 'Mia Mockworth', work: 'Repair' };
+const edit = (db, body) => call(db, 'invoice-edit', { jobRef: REF, source: 'manual', ...body });
+const numbersOn = (db, ref) => db.tables.dev_job_invoices.filter((r) => r.job_ref === ref && !r.removed_at).map((r) => r.invoice_number);
+
+await check('invoices box: a number in the name or ref of another job is refused, zeros in front or not; jobs that share one already stay', async () => {
+  const db = fresh({ ...NO_DEALS, dev_production_jobs: [row(6001), row(6103, { job_name: '# 6103 / 6104 - Sample Person' }), row(6200)] });
+  const add = (n) => call(db, 'invoice-edit', { jobRef: '#6200', op: 'add', numbers: [n], source: 'manual' });
+  for (const n of ['6001', '06001', '#6001', '6104']) { const r = await add(n); assert.equal(r.code, 409, n); assert.match(r.body.error, /is already on the job Sample Person/); }
+  assert.deepEqual(numbersOn(db, '#6200'), [], 'nothing half written');
+  assert.equal((await call(db, 'job-add', { ...NEW, number: '06001' })).code, 409, 'the same check in "Add a job"');
+  assert.equal((await add('06300')).code, 200); assert.deepEqual(numbersOn(db, '#6200'), ['6200', '6300']);
+  const shared = fresh({ ...NO_DEALS, dev_production_jobs: [row(6001), row(6002, { job_name: '# 6002 / 6001 - Sample Person' })] });
+  assert.equal((await call(shared, 'invoice-edit', { jobRef: '#6002', op: 'add', numbers: ['6005'], source: 'manual' })).code, 200);
+  assert.equal((await listFrom(shared)).length, 2);
+});
+
+await check('a number of a deal is asked before a job typed in by hand takes it, also with no deposit paid, and never with an amount', async () => {
+  for (const paid of [true, false]) {
+    const db = fresh({ dev_production_jobs: [], qb_txn: [{ txn_type: 'Invoice', doc_number: '7001', customer_id: 'c1', total_amt: 4321 }], qb_customer: [{ id: 'c1', display_name: 'Dee Samplesen' }] });
+    if (!paid) db.tables.payment_schedule.forEach((r) => { r.status = 'Pending'; r.paid_date = null; r.qb_paid_amount = 0; });
+    const asked = await call(db, 'job-add', { ...NEW, number: '7001' });
+    assert.deepEqual([asked.code, Object.keys(asked.body).sort(), asked.body.deal.id, jobsIn(db).length], [409, ['deal', 'error'], '11', 0]);
+    assert.match(asked.body.error, new RegExp(`#7001 is an invoice of ${asked.body.deal.name}`)); assert.equal(JSON.stringify(asked.body).includes('4321'), false);
+    assert.equal((await call(db, 'job-add', { ...NEW, number: '7001', isDeal: '99' })).code, 409, 'yes to another deal is no yes');
+    assert.equal((await call(db, 'job-add', { ...NEW, number: '7001', isDeal: '11' })).code, 200);
+    assert.deepEqual(db.tables.dev_job_links.map((l) => [l.external_id, l.status]), [['11', 'confirmed']]);
+    assert.equal((await listFrom(db))[0].hasDeal, true);
+    assert.equal((await call(db, 'job-add', { ...NEW, number: '7001', isDeal: '11' })).code, 200, 'sent twice');
+  }
+  const db = fresh({ dev_production_jobs: [] });
+  await call(db, 'job-add', NONUM);
+  const asked = await edit(db, { op: 'add', numbers: ['7001'] });
+  assert.deepEqual([asked.code, asked.body.deal.id, numbersOn(db, REF)], [409, '11', []]);
+  assert.equal((await edit(db, { op: 'add', numbers: ['7001'], isDeal: '11' })).code, 200);
+  assert.deepEqual([numbersOn(db, REF), (await call(db, 'ready')).body.deals.length], [['7001'], 0]);
+  assert.ok(fieldsOf(db).some((f) => f.startsWith('deal ')) && fieldsOf(db).some((f) => f.startsWith('invoice ')), 'written down');
+});
+
+await check('a wrong number can be taken off a job typed in by hand, or its deal said no to: the days and "take off" are back, and so is the deal', async () => {
+  for (const way of ['remove', 'reject', 'unlink']) {
+    const db = fresh({ dev_production_jobs: [] });
+    await call(db, 'job-add', { ...NONUM, deliveryOn: '2027-02-10' });
+    await edit(db, { op: 'add', numbers: ['7001'], isDeal: '11' });
+    assert.equal((await call(db, 'job-remove', { rowId: NONUM.id })).code, 409);
+    const r = way === 'remove' ? await edit(db, { op: 'remove', number: '7001' }) : await call(db, 'link-decide', { jobRef: REF, dealId: '11', decision: way, basis: 'invoice number' });
+    assert.equal(r.code, 200, way);
+    const [job] = await listFrom(db);
+    assert.deepEqual([job.hasDeal, numbersOn(db, REF), job.installs[0].deliveryOn], [false, [], '2027-02-10'], way);
+    const { deals } = (await call(db, 'ready')).body;
+    assert.deepEqual([deals.map((d) => d.dealId), deals[0].maybe], [['11'], []], way);
+    assert.equal((await call(db, 'job-days', { rowId: NONUM.id, changes: { deliveryOn: '2027-02-11' } })).code, 200);
+    assert.equal((await call(db, 'job-remove', { rowId: NONUM.id })).code, 200);
+  }
+  const db = fresh({ ...NO_DEALS, dev_production_jobs: [row(6200)] });
+  await call(db, 'invoice-edit', { jobRef: '#6200', op: 'primary', number: '6200' });
+  assert.equal((await call(db, 'invoice-edit', { jobRef: '#6200', op: 'remove', number: '6200' })).code, 400, 'a job of the sheet keeps its own');
+  // The page shows the deal that came with a later number, so that it can be said no to.
+  const groups = scheduleGroups(deal('11', '7001'));
+  const invoiceRows = [{ job_ref: REF, invoice_number: '7001', is_primary: true, removed_at: null }];
+  const at = (job, links = []) => resolveLinks([{ jobRef: REF, isTemp: true, ...job }], { links, groups, invoiceRows }).get(REF);
+  assert.deepEqual([at({ origin: 'portal' }).state, at({ origin: 'portal' }).dealId, at({}).state, at({ origin: 'portal' }, [link(REF, '11', 'rejected')]).state], ['suggested', '11', 'unlinked', 'unlinked']);
+});
+
+await check('typed days never vanish: not behind a completed row of the schedule sheet, and Financial wins each day by itself', async () => {
+  const db = fresh(NO_DEALS);
+  await call(db, 'job-add', { ...NEW, installOn: '2027-02-12' });
+  db.tables.dev_install_events.push({ id: 99, source_row_id: uid(77), job_ref: '#7100', job_name: 'x', details: 'Installation', delivery_on: null, install_on: '2026-03-01', completed: true, removed_at: null });
+  const mine = async () => (await listFrom(db)).find((j) => j.rowId === NEW.id);
+  const open = async () => (await mine()).installs.filter((e) => !e.completed).map((e) => [e.deliveryOn, e.installOn]);
+  assert.deepEqual([await open(), isInstalled(await mine())], [[['2027-02-10', '2027-02-12']], false]);
+  await call(db, 'job-days', { rowId: NEW.id, changes: { deliveryOn: null, installOn: null } });
+  assert.equal(isInstalled(await mine()), false, 'also with no day typed');
+  db.tables.dev_install_events.pop();
+  await call(db, 'job-days', { rowId: NEW.id, changes: { deliveryOn: '2027-02-10', installOn: '2027-02-12' } });
+  db.tables.payment_schedule = deal('11', '7100', { delivery_date: '2027-02-01', install_date: null });
+  const [e] = (await mine()).installs;
+  assert.deepEqual([e.deliveryOn, e.installOn, e.finance.installOn, e.typed], ['2027-02-01', '2027-02-12', null, { deliveryOn: '2027-02-10', installOn: '2027-02-12' }]);
+});
+
+await check('add a job with no number: a name like one in the shop or typed in is asked, at most 3, and "a new job" is the answer', async () => {
+  const db = fresh({ ...NO_DEALS, dev_production_jobs: [row(6001, { job_name: '# 6001 - Mia Mockworth ( Kitchen )' })], dev_job_details: [{ job_row_id: uid(6001), stage: 'shop' }] });
+  const asked = await call(db, 'job-add', NONUM);
+  assert.deepEqual([asked.code, asked.body.jobs.map((j) => j.rowId), jobsIn(db).length], [409, [uid(6001)], 1]);
+  for (let i = 1; i <= 4; i += 1) assert.equal((await call(db, 'job-add', { ...NONUM, id: `aaaaaaa${i}-0000-4000-8000-000000000001`, isNew: true })).code, 200);
+  assert.equal((await call(db, 'job-add', NONUM)).body.jobs.length, 3);
+  assert.equal((await call(db, 'job-add', { ...NONUM, customer: 'Zed Unlike' })).code, 200);
+});
+
+await check('a new or cleared delivery day asks the customer again', async () => {
+  const db = fresh(NO_DEALS);
+  await call(db, 'job-add', NEW);
+  const says = () => db.tables.dev_job_details[0].confirmed;
+  const day = async (changes) => (await call(db, 'job-days', { rowId: NEW.id, changes })).body.confirmed;
+  const yes = () => call(db, 'job-details', { rowId: NEW.id, changes: { confirmed: true } });
+  await yes();
+  assert.deepEqual([await day({ installOn: '2027-02-20' }), says()], [undefined, true]);
+  assert.deepEqual([await day({ deliveryOn: '2027-02-10' }), says()], [undefined, true], 'the same day again');
+  assert.deepEqual([await day({ deliveryOn: '2027-02-11' }), says()], [false, false]);
+  await yes();
+  assert.deepEqual([await day({ deliveryOn: null }), says()], [false, false]);
+  assert.deepEqual([await day({ deliveryOn: '2027-02-11', confirmed: true }), says()], [true, true], '"Undo" brings both back');
+  assert.ok(db.tables.dev_job_changes.filter((c) => c.field === 'confirmed').length >= 4);
+});
+
+await check('a job taken off keeps its parts lists, and a later job with the number does not get them', async () => {
+  const db = fresh(NO_DEALS);
+  await call(db, 'job-add', NEW);
+  db.tables.dev_order_captures = [{ id: uid(50), job_ref: '#7100', status: 'saved', removed_at: null }];
+  db.tables.dev_hardware_parts = [{ id: 1, order_source_row_id: uid(50), job_ref: '#7100', line_no: 1, part_name: 'hinge', removed_at: null }];
+  const first = await call(db, 'job-remove', { rowId: NEW.id });
+  assert.match(first.body.open, /a parts list/);
+  assert.equal((await call(db, 'job-remove', { rowId: NEW.id, seen: first.body.open })).code, 200);
+  await call(db, 'job-add', { ...NEW, id: uid(902) });
+  const [list] = db.tables.dev_order_captures; const [part] = db.tables.dev_hardware_parts;
+  assert.deepEqual([list.removed_at, list.job_ref === part.job_ref, jobsIn(db).some((j) => j.job_ref === list.job_ref)], [null, true, false]);
+});
+
+await check('names: a customer starting with a number next to an invoice number; names of the sheet read as before', () => {
+  const mine = (name, over) => { const n = nameParts({ name, origin: 'portal', ...over }); return [n.who, n.rooms, n.number]; };
+  assert.deepEqual(mine('# 7100 - 12 Oaks ( Repair )'), ['12 Oaks', 'Repair', '7100']);
+  assert.deepEqual(mine('# 7100 / 7101 - 3-Day Blinds'), ['3-Day Blinds', '', '7100 / 7101']);
+  assert.deepEqual(mine('12 Oaks', { primaryInvoice: '7100' }), ['12 Oaks', '', '7100']);
+  assert.equal(nameParts({ jobRef: REF }).who, 'No number');
+  const oaks = { jobRef: '#7100', isTemp: false, origin: 'portal', name: '# 7100 - 123 Oaks' };
+  assert.deepEqual(jobNumbers(oaks), ['7100']);
+});
+
+await check('the number went to someone else: a retry says who has it; a number left on a job that is gone is said in words', async () => {
+  const db = fresh(NO_DEALS);
+  const both = await Promise.all([call(db, 'job-add', NEW), call(db, 'job-add', { ...NEW, id: uid(900), customer: 'Lou Laterman' })]);
+  const lost = both[0].code === 409 ? NEW : { ...NEW, id: uid(900), customer: 'Lou Laterman' };
+  const again = await call(db, 'job-add', lost);
+  assert.equal(again.code, 409); assert.match(again.body.error, /#7100 is already on the job (Mia Mockworth|Lou Laterman)/);
+  const left = fresh({ ...NO_DEALS, dev_production_jobs: [row(6200), row(6900, { removed_at: 'x' })], dev_job_invoices: [{ id: 1, job_ref: '#6900', invoice_number: '7800', is_primary: false, removed_at: null }] });
+  for (const r of [await call(left, 'invoice-edit', { jobRef: '#6200', op: 'add', numbers: ['7800'], source: 'manual' }), await call(left, 'job-add', { ...NEW, number: '7800' })]) {
+    assert.equal(r.code, 409); assert.match(r.body.error, /#7800 is still on Sample Person.*not in the list any more/);
+  }
+});
+
+await check('a deal with more than 3 jobs it could be says how many more', () => {
+  const jobs = [1, 2, 3, 4, 5].map((n) => ({ id: n, jobRef: `P-${n}`, isTemp: true, origin: 'portal', name: 'Bob Sampleton', inShop: true }));
+  const r = maybeSameJobs({ name: 'Bob Sampleton' }, { jobs, matched: new Map() });
+  assert.deepEqual([r.maybe.length, r.more], [3, 2]);
+});
+
+await check('the form of "Add a job": kept while the page is away, one id until it is added, and gone for someone else', async () => {
+  let user = 'a'; let n = 0; const sent = []; const answers = [];
+  const form = createAddForm({ user: () => user, newId: () => `id${n += 1}`, send: (job) => { sent.push(job); return new Promise((ok) => { answers.push(ok); }); } });
+  form.open(); assert.equal(form.typed(), false); form.change('customer', 'Mia Mock'); form.change('number', '7001'); assert.equal(form.typed(), true);
+  let done = form.submit(); assert.equal(form.get().sending, true); assert.equal(await form.submit(), null, 'one at a time');
+  answers.shift()({ error: 'No connection', lost: true }); await done;
+  assert.deepEqual([form.get().form.customer, form.get().problem.lost, form.get().id], ['Mia Mock', true, 'id1']);
+  done = form.submit(); answers.shift()({ error: '#7001 is an invoice of X', deal: { id: '11', name: 'X' } }); await done;
+  done = form.submit({ isDeal: '11' }); answers.shift()({ error: 'No connection', lost: true }); await done;
+  done = form.submit(); answers.shift()({ rowId: 'id1' });
+  assert.equal(await done, 'id1'); assert.deepEqual(sent.map((s) => [s.id, s.isDeal]), [['id1', undefined], ['id1', undefined], ['id1', '11'], ['id1', '11']]);
+  assert.deepEqual([form.get().form, form.get().added.name, form.typed()], [null, 'Mia Mock', false]);
+  form.open(); form.change('customer', 'B'); done = form.submit(); answers.shift()({ error: 'taken', job: { rowId: 'x' } }); await done;
+  assert.equal(form.get().id, 'id3', 'a new one after "it is on that job"');
+  form.change('number', '1'); user = 'b'; form.forUser(); assert.equal(form.get().form, null);
+});
+
+await check('saves of a job that was taken off are dropped, waiting, failed or sent later', async () => {
+  const q = createQueue(); const ran = [];
+  const add = (key, over, fail) => q.save({ key, label: key, ...over, run: async () => { ran.push(key); if (fail) throw new Error('no'); } });
+  await add('a', { rowId: 'j1' }, true); await add('b', { visitId: 'v1' }, true); await add('c', { rowId: 'j2' }, true);
+  const waiting = add('d', { rowId: 'j1' }); q.drop(['j1', 'v1']); await waiting; await add('e', { rowId: 'j1' });
+  assert.deepEqual([q.get().unsaved.map((u) => u.key), q.get().pending, ran], [['c'], 0, ['a', 'b', 'c']]);
+});
+
+await check('invoices box: the own number of a sheet job can be taken off and put back', async () => {
+  const db = fresh({ ...NO_DEALS, dev_production_jobs: [row(6001)] });
+  const go = async (op, n) => { const r = await call(db, 'invoice-edit', { jobRef: '#6001', op, source: 'manual', ...(op === 'add' ? { numbers: [n] } : { number: n }) }); assert.equal(r.code, 200, `${op} ${n}: ${r.body.error}`); };
+  await go('add', '7101'); await go('primary', '7101'); await go('remove', '6001');
+  assert.deepEqual(numbersOn(db, '#6001'), ['7101']);
+  await go('add', '6001');
+  assert.deepEqual(numbersOn(db, '#6001').sort(), ['6001', '7101']);
+});
+
+await check('take a job off: the last answer lost, nothing comes back for the next job; a day typed after a half-done one shows', async () => {
+  const db = fresh(NO_DEALS);
+  await call(db, 'job-add', { ...NEW, deliveryOn: '2027-02-03' });
+  const real = db.from; // saved, but the answer is an error
+  db.from = (n) => { const api = real(n); if (n === 'dev_production_jobs') { const u = api.update; api.update = (r) => { u(r); const { then } = api; api.then = (ok, no) => then(() => ok({ data: null, error: { message: 'lost' } }), no); return api; }; } return api; };
+  assert.equal((await call(db, 'job-remove', { rowId: NEW.id })).code, 200);
+  db.from = real;
+  assert.ok(db.tables.dev_install_events[0].removed_at); assert.equal(jobsIn(db).length, 0);
+
+  const half = fresh(NO_DEALS);
+  await call(half, 'job-add', { ...NEW, deliveryOn: '2027-02-03' });
+  half.tables.dev_install_events[0].removed_at = 'x'; // the putting back failed
+  assert.equal((await call(half, 'job-days', { rowId: NEW.id, changes: { deliveryOn: '2027-02-03' } })).code, 200);
+  assert.deepEqual([half.tables.dev_install_events[0].removed_at, half.tables.dev_install_events[0].delivery_on], [null, '2027-02-03']);
 });
 
 await check('small ones', () => {

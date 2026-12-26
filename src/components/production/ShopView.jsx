@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { STATIONS, WOOD, activeJobs, applyTick, byInstallDate, hardwareReceived, jobStations, nextVisit, stationCounts } from './shopStages.js';
-import { placesOf } from './jobRules.js';
+import { placesOf, refText } from './jobRules.js';
 import { todayIso, weekDays } from './weekSchedule.js';
 import { StationIcon } from './shopIcons.jsx';
 import { openCapturePhoto, openPhoto } from './captureLib.js';
@@ -98,7 +98,7 @@ function JobRow({ job, onOpen }) {
   const visit = nextVisit(job, todayIso());
   return (
     <button type="button" onClick={() => onOpen(job.id)} style={cardBtn}>
-      <div style={{ fontSize: '19px', fontWeight: '700', color: '#111827', marginBottom: '8px', wordBreak: 'break-word' }}>{job.name || job.jobRef}</div>
+      <div style={{ fontSize: '19px', fontWeight: '700', color: '#111827', marginBottom: '8px', wordBreak: 'break-word' }}>{job.name || refText(job.jobRef)}</div>
       <MiniFlow job={job} />
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 16px', marginTop: '8px', fontSize: '15px', color: '#44403c' }}>
         <span>{station ? <>Now: <strong>{station.label}</strong></> : <strong style={{ color: DONE }}>All done</strong>}</span>
@@ -199,7 +199,7 @@ function JobDetail({ job, onBack, onStep }) {
   return (
     <div>
       <button type="button" onClick={onBack} style={{ background: 'none', border: 0, color: BROWN, fontSize: '17px', fontWeight: '700', padding: '8px 0', cursor: 'pointer', minHeight: '44px' }}>‹ Back</button>
-      <h2 style={{ margin: '0 0 2px', fontSize: '26px', color: '#111827', wordBreak: 'break-word' }}>{job.name || job.jobRef}</h2>
+      <h2 style={{ margin: '0 0 2px', fontSize: '26px', color: '#111827', wordBreak: 'break-word' }}>{job.name || refText(job.jobRef)}</h2>
       {(job.primaryInvoice || !job.isTemp) && <div style={{ fontSize: '15px', color: '#78716c', marginBottom: '14px' }}>Job {job.primaryInvoice ? `#${job.primaryInvoice}` : job.jobRef}</div>}
 
       {(facts.length > 0 || visits.length > 0 || addresses.length > 0 || contacts.length > 0) && (

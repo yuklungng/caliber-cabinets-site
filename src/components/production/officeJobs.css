@@ -71,4 +71,4 @@ button.oj-card:hover { border-color: var(--brand); }
   .oj-grid { grid-template-columns: minmax(0, 1fr); }
   .oj-card { grid-template-columns: minmax(0, 1fr); } .oj-side { justify-items: start; text-align: left; white-space: normal; } .oj-card .oj-btn.go { width: 100%; } .oj-pick .oj-side { justify-content: flex-start; }
 }
-@media (max-width: 420px) { .oj-fields { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 420px) { .oj-gap { display: none; } .oj-fields { grid-template-columns: minmax(0, 1fr); } }

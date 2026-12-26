@@ -79,7 +79,7 @@ export function orderJobsForPicker(rows, today = new Date()) {
     .map((r) => {
       const n = r.job_number ? Number(r.job_number) : null;
       const y = yearOf(r);
-      const recent = (y !== null && y >= thisYear - 1) || (n !== null && isNew(n));
+      const recent = /^P-/.test(r.job_ref ?? '') || (y !== null && y >= thisYear - 1) || (n !== null && isNew(n));
       return { id: r.id, jobRef: r.job_ref, name: r.job_name, recent, n, y };
     })
     .sort((a, b) => (b.recent - a.recent)

@@ -64,7 +64,7 @@ const jobNumberOf = (job) => (job.isTemp ? null : String(job.jobRef).replace(/^#
  * The link shown on each job. jobs: buildJobList output. links: dev_job_links rows.
  * names: Map dealId -> display name. Returns Map jobRef -> link.
  */
-export function resolveLinks(jobs, { links, groups, names = new Map() }) {
+export function resolveLinks(jobs, { links, groups, names = new Map(), invoiceRows = [] }) {
   const byInvoice = groupsByInvoice(groups);
   const rowsByRef = new Map();
   for (const l of links) {
@@ -97,10 +97,10 @@ export function resolveLinks(jobs, { links, groups, names = new Map() }) {
       });
       continue;
     }
-    const num = jobNumberOf(job);
-    const g = num ? byInvoice.get(num) : null;
-    const rejected = g && rows.some((r) => r.status === 'rejected' && r.external_id === g.dealId);
-    if (g && !rejected) {
+    // A job typed in by hand often gets its number later: that one finds the deal too.
+    const later = job.origin === 'portal' && !job.dealId ? liveInvoiceRows(invoiceRows).filter((r) => r.job_ref === job.jobRef).map((r) => String(r.invoice_number)) : [];
+    const g = [jobNumberOf(job), ...later].map((n) => n && byInvoice.get(n)).find((x) => x && !rows.some((r) => r.status === 'rejected' && r.external_id === x.dealId));
+    if (g) {
       out.set(job.jobRef, { state: 'suggested', ...describe(g.dealId, g.room), basis: 'invoice number' });
       continue;
     }

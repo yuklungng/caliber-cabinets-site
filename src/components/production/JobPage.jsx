@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { unsavedWork } from '../../lib/unsavedWork.js';
 import { jobStations, orderLines, orderState } from './shopStages.js';
-import { ORDER_LABELS, isInstalled, missingOf, nameParts, notSavedText, openInstall, showDay, stationOf } from './jobRules.js';
+import { ORDER_LABELS, isByHand, isInstalled, missingOf, nameParts, notSavedText, openInstall, showDay, stationOf } from './jobRules.js';
 import { FactIcon, StationIcon } from './shopIcons.jsx';
 import { todayIso } from './weekSchedule.js';
 import { Unsaved, saveKeys, signedIn, wanted } from './usePortalJobs.js';
@@ -9,7 +9,8 @@ import { typedDay, waitingValue } from './saveQueue.js';
 import './officeJobs.css';
 
 // One job on one page: dates, colors, what to order, people, punch list and return visits. Each field saves itself when it is
-// left; there is no Save button. Delivery and install dates are shown only: they are set in Financial.
+// left; there is no Save button. Delivery and install dates are shown only: they are set in Financial. A job typed in by hand that
+// has no deal is not in Financial, so its days are set here.
 
 /** Saving / Saved / Not saved, always in the same place. */
 export function SaveState({ saver }) {
@@ -220,10 +221,37 @@ export function Missing({ list }) {
   return <div className="oj-chips">{list.map((m) => <span key={m.key} className={`oj-chip${m.late ? ' late' : ''}`}>{m.late ? '! ' : ''}{m.text}</span>)}</div>;
 }
 
+/** Unusual, so it is asked, but it can be right. */
+export const DayOrder = ({ delivery, install }) => (delivery && install && install < delivery ? <p className="oj-note" role="status">The install day is before the delivery day. Is that right?</p> : null);
+
+/** Takes a job typed in by hand off again. What is still open on it is said first, by the server, which knows best. */
+function TakeOff({ job, takeOff, onGone }) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(null);
+  if (!asking) return <div><button type="button" className="oj-btn plain" onClick={() => setAsking(true)}>Take this job off</button></div>;
+  const go = async () => {
+    setBusy(true);
+    const r = await takeOff(job, problem?.open);
+    if (!r) { onGone(); return; }
+    setBusy(false); setProblem(r);
+  };
+  return (
+    <div className="oj-box" role="group" aria-label="Take this job off?">
+      <strong>Take this job off? It goes away here and on the touchscreen.</strong>
+      {problem && <div className="oj-alarm" role="alert"><span>! {problem.error}.</span></div>}
+      <div className="oj-row">
+        <button type="button" className="oj-btn" disabled={busy} onClick={() => { setAsking(false); setProblem(null); }}>Keep it</button>
+        <button type="button" className="oj-btn go" disabled={busy} onClick={go}>{busy ? 'One moment…' : problem?.open ? 'Take it off anyway' : 'Take it off'}</button>
+      </div>
+    </div>
+  );
+}
+
 const Fact = ({ label, children }) => (children ? <p><span className="oj-note">{label}: </span>{children}</p> : null);
 
 /** current: the job is being worked on. An old job is shown to read; only its punch list and visits can be added to. */
-export default function JobPage({ job, current, ops, saver, nameOf, datesKnown, onBack, children }) {
+export default function JobPage({ job, current, ops, saver, takeOff, nameOf, datesKnown, onBack, children }) {
   const today = todayIso();
   const { who, rooms, number } = nameParts(job);
   const at = stationOf(job);
@@ -232,6 +260,15 @@ export default function JobPage({ job, current, ops, saver, nameOf, datesKnown, 
   const date = (on, text) => (on ? showDay(on) : text || '');
   const [delivery, install] = [date(visit?.deliveryOn, visit?.deliveryText), date(visit?.installOn, visit?.installText)];
   const save = (field, label) => Object.assign((v) => ops.details(job, { [field]: v }, label), { key: saveKeys.details(job.rowId, field) });
+  const byHand = isByHand(job) && !job.gone;
+  const saveDay = (field, label) => Object.assign((v) => ops.day(job, field, v, label), { key: saveKeys.day(job.rowId, field) });
+  const typed = visit?.typed ?? {}; // days typed here, while the deal has days in Financial
+  const replaced = [['delivery', 'deliveryOn'], ['install', 'installOn']].filter(([, k]) => typed[k] && visit.finance?.[k] && visit.finance[k] !== typed[k]);
+  const here = (k) => (typed[k] && !visit.finance?.[k] ? <span className="oj-note"> typed here</span> : null);
+  // Taking the delivery day away takes "Customer confirmed" away too. "Undo" brings back both, but only for the day the customer said yes to.
+  const confirmedDay = useRef(null);
+  const dayCleared = () => { confirmedDay.current = job.confirmed === true ? visit?.deliveryOn : null; };
+  const dayBack = (v) => (v && v === confirmedDay.current ? ops.day(job, 'deliveryOn', v, 'Delivery day', true) : saveDay('deliveryOn', 'Delivery day')(v));
   const visits = job.visits ?? [];
   const back = isInstalled(job);
   const bySelf = jobStations({ ...job, visit: null, punch: [{ done: true }] }).current === null;
@@ -266,9 +303,15 @@ export default function JobPage({ job, current, ops, saver, nameOf, datesKnown, 
       <div className="oj-grid">
         {!(current && back) && <section className="oj-box">
           <h3>Dates</h3>
-          {delivery || install ? <div className="oj-dates"><div><span className="oj-note">Delivery</span><strong>{delivery || 'Not set'}</strong></div><div><span className="oj-note">Install</span><strong>{install || 'Not set'}</strong></div></div>
+          {byHand && current && <div className="oj-fields">
+            <Field type="date" label="Delivery" value={visit?.own ? visit.deliveryOn : null} onSave={saveDay('deliveryOn', 'Delivery day')} onClear={dayCleared} onUndo={dayBack} />
+            <Field type="date" label="Install" value={visit?.own ? visit.installOn : null} onSave={saveDay('installOn', 'Install day')} />
+          </div>}
+          {visit?.own && byHand && current && <DayOrder delivery={visit.deliveryOn} install={visit.installOn} />}
+          {byHand && current && (visit?.own || !(delivery || install)) ? null : delivery || install ? <div className="oj-dates"><div><span className="oj-note">Delivery</span><strong>{delivery || 'Not set'}</strong>{here('deliveryOn')}</div><div><span className="oj-note">Install</span><strong>{install || 'Not set'}</strong>{here('installOn')}</div></div>
             : <p>{datesKnown ? 'No date yet.' : 'The dates could not be read just now.'}</p>}
-          <p className="oj-note">{(delivery || install) && !visit?.fromFinance ? 'From the schedule sheet. Set the date in Financial to replace it.' : job.hasDeal === false ? 'Link the deal below, then set the date in Financial.' : visit?.fromFinance ? 'Change dates in Financial.' : 'Set the date in Financial.'}</p>
+          {replaced.length > 0 && <p className="oj-note">Typed here before: {replaced.map(([label, k]) => `${label} ${showDay(typed[k])}`).join('; ')}. Financial counts now.</p>}
+          <p className="oj-note">{byHand && current ? (visit && !visit.own && (delivery || install) ? 'From the schedule sheet. Set a day above to replace it.' : 'If a deal is linked below, its dates in Financial count.') : visit?.own ? (job.hasDeal ? 'Set here before the deal was linked. Set the date in Financial to replace it.' : '') : (delivery || install) && !visit?.fromFinance ? 'From the schedule sheet. Set the date in Financial to replace it.' : job.hasDeal === false ? 'Link the deal below, then set the date in Financial.' : visit?.fromFinance ? 'Change dates in Financial.' : 'Set the date in Financial.'}</p>
         </section>}
         <section className="oj-box">
           <h3>Colors</h3>
@@ -311,6 +354,7 @@ export default function JobPage({ job, current, ops, saver, nameOf, datesKnown, 
             </div>
           </details>
         )}
+        {byHand && <div style={{ gridColumn: '1 / -1' }}><TakeOff job={job} takeOff={takeOff} onGone={onBack} /></div>}
       </div>
     </div>
   );

@@ -113,10 +113,10 @@ export function mergeStepTicks(sheetSteps, ticks = []) {
 
 /** A job as the touchscreen gets it: only what the shop floor needs. */
 export const shapeForShop = (j) => ({
-  id: j.id, rowId: j.rowId, jobRef: j.jobRef, isTemp: j.isTemp, name: j.name, steps: j.steps, stepTicks: j.stepTicks,
+  id: j.id, rowId: j.rowId, jobRef: j.jobRef, isTemp: j.isTemp, origin: j.origin, name: j.name, steps: j.steps, stepTicks: j.stepTicks,
   paintColor: j.paintColor, pvcTapeColor: j.pvcTapeColor, paintArrives: j.paintArrives, doorsArrive: j.doorsArrive,
   // Not the row's free-text details: nothing on the screen needs them, and anything can be typed there.
-  installs: j.installs.map((e) => Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'details'))),
+  installs: j.installs.map((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !['details', 'typed', 'finance'].includes(k)))),
   hardware: j.hardware.map((o) => ({
     id: o.id, orderedOn: o.orderedOn, orderedText: o.orderedText, receivedOn: o.receivedOn, receivedText: o.receivedText,
     status: o.status, notes: o.notes, parts: o.parts.map((p) => ({ id: p.id, qty: p.qty, name: p.name })),
@@ -192,6 +192,7 @@ export function buildJobList({ jobs, installs, hardware, rowNumbers = new Map(),
       paintArrives: { on: j.paint_arrives_on, text: j.paint_arrives_text },
       doorsArrive: { on: j.doors_arrive_on, text: j.doors_arrive_text },
       installs: events.map((e) => ({
+        ...(e.source_row_id && e.source_row_id === j.source_row_id ? { own: true } : {}), // the days of a job typed in by hand
         details: e.details,
         address: e.address ?? null, contact: e.contact ?? null,
         deliveryOn: e.delivery_on, deliveryText: e.delivery_text, deliveryTime: e.delivery_time ?? null,

@@ -6,16 +6,26 @@ export const ORDER_LABELS = { materials: 'Materials', hardware: 'Hardware', door
 /** A deal's customer. HubSpot deal names start with the form they came from ("Design Consultation – …"). */
 export const shortDealName = (name) => String(name ?? '').replace(/^(Design Consultation|Trade Estimate|Estimate Request)\s*[–-]\s*/i, '').trim();
 
+/** A job's label as people read it: the made-up one of a job without a number says nothing to them. */
+export const refText = (ref) => (/^P-/.test(ref ?? '') ? 'No number' : String(ref ?? ''));
+
 // Job names on the sheet come as "# 111 / 112 First Last ( Kitchen / Bath )", with the number or the closing bracket often
 // missing. Split for display only: people look for the customer, then the rooms; the number is small print.
+// The portal's own jobs are always "# 7001 / 7002 - Name ( Rooms )", and there the name may start with a number ("12 Oaks").
 export function nameParts(job) {
-  const raw = String(job.name || job.jobRef || '').replace(/\s+/g, ' ').trim();
+  const raw = String(job.name || refText(job.jobRef)).replace(/\s+/g, ' ').trim();
+  if (job.origin === 'portal' && job.name) {
+    const [, number = '', rest] = /^(?:# ?(\d[\d /]*) - )?(.*)$/.exec(raw);
+    const at = rest.indexOf('(');
+    return { who: (at < 0 ? rest : rest.slice(0, at)).trim() || raw, rooms: at < 0 ? '' : rest.slice(at + 1).replace(/\)\s*$/, '').trim(), number: number.trim() || (job.primaryInvoice ?? '') };
+  }
   const num = /^(?:#\s*[\d\s/,&-]*|\d{3,}[\d\s/,&-]*)/.exec(raw)?.[0] ?? '';
   const rest = raw.slice(num.length).replace(/^[\s–—-]+/, '');
   const at = rest.indexOf('(');
   const who = (at < 0 ? rest : rest.slice(0, at)).trim();
   if (!who) return { who: raw, rooms: '', number: '' };
-  return { who, rooms: at < 0 ? '' : rest.slice(at + 1).replace(/\)\s*$/, '').trim(), number: num.replace(/[\s/,&-]+$/, '').replace(/^#\s*/, '') };
+  const own = num.replace(/[\s/,&-]+$/, '').replace(/^#\s*/, '');
+  return { who, rooms: at < 0 ? '' : rest.slice(at + 1).replace(/\)\s*$/, '').trim(), number: own || (job.primaryInvoice ?? '') }; // one given later is not in the name
 }
 
 /** "Tue, Jan 12" */
@@ -23,6 +33,18 @@ export const showDay = (iso) => { const [y, m, d] = iso.split('-').map(Number); 
 
 /** The visit the job's dates are on: the first one not completed. */
 export const openInstall = (job) => (job.installs ?? []).find((e) => !e.completed) ?? null;
+
+/** Typed in by hand and without a deal: its days are set on its own page, and it can be taken off again. */
+export const isByHand = (job) => job.origin === 'portal' && !job.dealId && job.hasDeal === false;
+
+/** The job with a day set on its own page ({ deliveryOn } or { installOn }), as the server will give it. */
+export function withOwnDay(job, change) {
+  const open = openInstall(job);
+  const blank = { details: null, address: job.address ?? null, contact: job.contact ?? null, confirmed: job.confirmed === true, completed: false };
+  const days = open?.own ? open : { deliveryOn: null, installOn: null };
+  const next = { ...(open ?? blank), deliveryOn: days.deliveryOn, installOn: days.installOn, deliveryText: null, installText: null, own: true, ...change };
+  return { ...job, installs: open ? job.installs.map((e) => (e === open ? next : e)) : [...(job.installs ?? []), next] };
+}
 
 export const isInstalled = (job) => {
   const out = jobStations(job).stations.at(-1);
@@ -61,7 +83,7 @@ export function placesOf(job) {
 }
 
 const nameWords = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/'/g, '').split(/[^a-z]+/).filter((w) => w.length > 1 && w !== 'and');
-const jobNumbersOf = (job) => [...new Set(`${job.name ?? ''} ${job.jobRef ?? ''} ${(job.invoices ?? []).map((i) => i.number).join(' ')}`.match(/\d{3,}/g) ?? [])];
+const jobNumbersOf = (job) => [...new Set(`${job.name ?? ''} ${job.isTemp ? '' : job.jobRef ?? ''} ${(job.invoices ?? []).map((i) => i.number).join(' ')}`.match(/\d{3,}/g) ?? [])];
 
 /** One wrong, missing, extra or swapped letter; two in a long word. Short words have to be the same. */
 function sameWord(a, b) {
@@ -99,12 +121,18 @@ export function suggestJobs(label, jobs, most = 4) {
   return jobs.filter((j) => !j.gone).map((j) => [score(j), j]).filter(([s]) => s).sort((a, b) => b[0] - a[0] || newestFirst(a[1], b[1])).slice(0, most).map(([, j]) => j);
 }
 
+/** Jobs that may be the one being typed in: the very same customer first, then a name like it. */
+export function likeJobs(customer, jobs, most = 3) {
+  const plain = (s) => String(s).toLowerCase().replace(/\s+/g, ' ').trim();
+  return [...new Set([...jobs.filter((j) => plain(nameParts(j).who) === plain(customer)), ...suggestJobs(customer, jobs, most)])].slice(0, most);
+}
+
 /** Every job, old ones too, whose name or number has all the typed words; a small misspelling counts when nothing else does. */
 export function findJobs(query, jobs) {
   const typed = String(query ?? '').toLowerCase().split(/[\s#,/()]+/).filter(Boolean);
   if (!typed.length) return [];
   const live = jobs.filter((j) => !j.gone).sort(newestFirst);
-  const text = (j) => `${j.name ?? ''} ${j.jobRef ?? ''} ${jobNumbersOf(j).join(' ')}`.toLowerCase();
+  const text = (j) => `${j.name ?? ''} ${refText(j.jobRef)} ${jobNumbersOf(j).join(' ')}`.toLowerCase();
   const exact = live.filter((j) => { const t = text(j); return typed.every((w) => t.includes(w)); });
   return exact.length ? exact : live.filter((j) => { const words = nameWords(j.name); return typed.every((w) => words.some((x) => sameWord(w, x))); });
 }
@@ -143,7 +171,7 @@ export function missingOf(job, today, { datesKnown = true } = {}) {
   const visit = openInstall(job);
   if (isInstalled(job)) return out;
   if (datesKnown && !(visit?.deliveryOn || visit?.installOn || visit?.deliveryText || visit?.installText)) {
-    out.push({ key: 'date', text: job.hasDeal === false ? 'No date: link the deal first' : 'Set the date in Financial' });
+    out.push({ key: 'date', text: isByHand(job) ? 'Set the day' : job.hasDeal === false ? 'No date: link the deal first' : 'Set the date in Financial' });
   }
   const onIt = job.steps?.['Doors Hinged'] === true || job.steps?.['Hardware Installed'] === true; // doors and fronts are on
   for (const o of orderLines(job)) {

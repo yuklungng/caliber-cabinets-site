@@ -39,7 +39,7 @@ The sheets have no stable key. Rows get inserted, sorted and copied, and job num
 - Unchanged sheets: each run stores the Google file's modified time (`sync_runs.source_modified_at`); a sync whose file has the same time as the last finished run of that sheet is skipped without reading it. `force=1` reads it anyway.
 - `sync_runs`: started_at, finished_at, sheet_key, rows_seen, inserted, updated, removed, errors.
 - `sync_exceptions`: sheet_key, row_id, code, detail, resolved_at.
-- `production_jobs`, `install_events`, `hardware_orders`: normalized tables, fully derived from raw, never edited in the app before cutover, so they can be dropped and rebuilt. Shapes are decided at review stage 1.
+- `production_jobs`, `install_events`, `hardware_orders`: normalized tables, fully derived from raw, never edited in the app before cutover. Not everything in them comes from raw any more, so do not drop and rebuild them: jobs kept in the portal are `production_jobs` rows with `origin = 'portal'`, and the days of a job typed in by hand are the `install_events` row whose `source_row_id` is that job's. Shapes are decided at review stage 1.
 - `job_links`: job_number to hubspot_deal_id and room, with matched_by and confirmed_by. Unmatched jobs stay visible. Matching is a screen in the portal, not guesswork.
 
 ## Sync cycle

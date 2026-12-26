@@ -1,3 +1,5 @@
+import { refText } from './jobRules.js';
+
 // Pure date helpers for the Production "This week" view. Dates are ISO yyyy-mm-dd strings; arithmetic goes through UTC
 // so a daylight-saving change never shifts a day. Nothing here reads or writes anything.
 
@@ -30,7 +32,7 @@ export function weekDays(jobs, start, count = 7) {
     for (const e of j.installs ?? []) {
       for (const [kind, on] of [['Delivery', e.deliveryOn], ['Install', e.installOn]]) {
         const day = on && byDate.get(on);
-        if (day) day.items.push({ jobId: j.id, jobName: j.name || j.jobRef, jobRef: j.jobRef, isTemp: j.isTemp, kind, details: e.details ?? null, confirmed: !!e.confirmed, completed: !!e.completed });
+        if (day) day.items.push({ jobId: j.id, jobName: j.name || refText(j.jobRef), jobRef: j.jobRef, primaryInvoice: j.primaryInvoice ?? null, isTemp: j.isTemp, kind, details: e.details ?? null, confirmed: !!e.confirmed, completed: !!e.completed });
       }
     }
   }

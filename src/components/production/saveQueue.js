@@ -8,21 +8,24 @@ import { goingBack } from './jobRules.js';
  * made until it is saved, and an older one that fails late never comes back. state: { pending, unsaved: [{ ...job, failed, error }], saved, undone, resets }.
  * undone: the keys given up on last, resets: how often that was done.
  * job: { key, label, changes, rowId, visitId, who, add, run, clears }. add: a new line or visit. clears(entry): what is no longer
- * needed once this is saved. user(): who is signed in; a change is only ever sent for the person who made it.
+ * needed once this is saved. to: the job a visit is put on. user(): who is signed in; a change is only ever sent for the person who made it.
  */
 export function createQueue(user = () => null) {
   let state = { pending: 0, unsaved: [], saved: false, undone: [], resets: 0 };
   let chain = Promise.resolve();
   let count = 0;
+  const gone = new Set(); // jobs that were taken off, with their visits
+  const isGone = (u) => [u.rowId, u.visitId, u.to].some((id) => gone.has(id));
   const listeners = new Set();
   const set = (patch) => { state = { ...state, ...patch }; listeners.forEach((l) => l(state)); };
 
   function save(job) {
+    if (isGone(job)) return Promise.resolve(true);
     count += 1;
     const entry = { ...job, failed: false, error: null, by: user() };
     set({ pending: state.pending + 1, unsaved: [...state.unsaved.filter((u) => u.key !== job.key), entry] });
     const turn = chain.then(async () => {
-      if (user() !== entry.by) { set({ pending: state.pending - 1, unsaved: state.unsaved.filter((u) => u !== entry) }); return false; }
+      if (user() !== entry.by || isGone(entry)) { set({ pending: state.pending - 1, unsaved: state.unsaved.filter((u) => u !== entry) }); return false; }
       let error = null;
       try { await job.run(); } catch (e) { error = e.message || 'Not saved'; }
       set(error
@@ -44,6 +47,8 @@ export function createQueue(user = () => null) {
     retry: () => state.unsaved.filter((u) => u.failed).forEach(save),
     /** Gives up on what failed: the fields go back to what is saved. */
     dismiss: () => set({ unsaved: state.unsaved.filter((u) => !u.failed), undone: state.unsaved.filter((u) => u.failed).map((u) => u.key), saved: false, resets: state.resets + 1 }),
+    /** A job was taken off: what was still to be saved on it, or is sent later, is not wanted any more. ids: the job and its visits. */
+    drop: (ids) => { ids.forEach((id) => gone.add(id)); set({ unsaved: state.unsaved.filter((u) => !isGone(u)) }); },
     /** Whether what is typed in a field may still be sent: not after "Undo" was for it (resets: as the field last saw it), nor for someone else. */
     wanted: (key, resets, by) => user() === by && (state.resets === resets || !state.undone.includes(key)),
     /** Someone else signed in: what the one before could not save is not theirs. */

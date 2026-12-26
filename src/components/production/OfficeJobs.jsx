@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { openPunch } from './shopStages.js';
 import { findJobs, isInstalled, missingOf, nameParts, openInstall, showDay, stationOf, suggestJobs } from './jobRules.js';
 import { StationIcon } from './shopIcons.jsx';
 import { todayIso } from './weekSchedule.js';
-import { Items, Missing, SaveState, Visit, Waiting } from './JobPage.jsx';
+import { DayOrder, Items, Missing, SaveState, Visit, Waiting } from './JobPage.jsx';
+import { addForm, useAddForm } from './usePortalJobs.js';
+import { typedDay } from './saveQueue.js';
 import './officeJobs.css';
 
 // What the office opens on: the jobs being worked on, in three groups, each saying only what it still misses. Old jobs are
@@ -49,17 +51,20 @@ function JobRow({ job, today, datesKnown, onOpen }) {
 
 function DealRow({ deal, portal, datesKnown, onStarted }) {
   const busy = portal.starting === deal.dealId;
-  const old = deal.maybe && nameParts(deal.maybe);
+  const maybe = deal.maybe ?? [];
+  const old = maybe.map((j) => { const n = nameParts(j); return { job: j, text: [n.who, n.rooms, n.number && `#\u00a0${n.number}`].filter(Boolean).join(', ') }; });
   return (
     <div className="oj-card">
       <Name who={deal.name} rooms={deal.rooms.join(' / ')} number={deal.numbers.join(' / ')} />
       <span className="oj-side"><Leaves delivery={deal.deliveryOn} install={deal.installOn} /></span>
       <div className="oj-chips" style={{ alignItems: 'center' }}>
         {datesKnown && !deal.deliveryOn && !deal.installOn && <span className="oj-chip">Set the date in Financial</span>}
-        {deal.maybe && <span className="oj-note">Is it the job already here: {[old.who, old.rooms].filter(Boolean).join(', ')}?</span>}
-        {deal.maybe && <button type="button" className="oj-btn" disabled={Boolean(portal.starting)} onClick={() => portal.same(deal)}>Yes, same job</button>}
-        <button type="button" className={`oj-btn${deal.maybe ? '' : ' go'}`} disabled={Boolean(portal.starting)} onClick={async () => { const rowId = await portal.start(deal); if (rowId) onStarted(rowId); }}>
-          {busy ? 'One moment…' : deal.maybe ? 'No, a new job' : 'Put in the shop'}
+        {old.length === 1 && <span className="oj-note">Is it the job already here: {old[0].text}?</span>}
+        {old.length > 1 && <span className="oj-note">Is it one of the jobs already here?</span>}
+        {old.map(({ job, text }) => <button key={job.jobRef} type="button" className="oj-btn" disabled={Boolean(portal.starting)} onClick={() => portal.same(deal, job)}>{old.length > 1 ? `Yes, it is ${text}` : 'Yes, same job'}</button>)}
+        {deal.more > 0 && <span className="oj-note">{deal.more} more could be it. Search above to see them, then link the deal on the job’s page.</span>}
+        <button type="button" className={`oj-btn${old.length ? '' : ' go'}`} disabled={Boolean(portal.starting)} onClick={async () => { const rowId = await portal.start(deal); if (rowId) onStarted(rowId); }}>
+          {busy ? 'One moment…' : old.length ? 'No, a new job' : 'Put in the shop'}
         </button>
       </div>
     </div>
@@ -135,6 +140,66 @@ function AddVisit({ ops }) {
   );
 }
 
+/** A job typed in by hand. What was typed stays until it is really added; the id goes with it, so trying again never makes a second job. */
+function AddJob({ portal, jobs, onOpen, onAdded }) {
+  const { form, sending: busy, problem, added } = useAddForm();
+  const [opened, setOpened] = useState(false); // opened just now, not found again after coming back
+  const here = useRef(false);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
+  const find = (rowId) => jobs.find((j) => j.rowId === rowId);
+  const submit = async (said) => {
+    const rowId = await addForm.submit(said);
+    if (rowId && here.current) { addForm.close(); onAdded(rowId); } // who went on to something else stays there
+  };
+  if (!form) return (
+    <>
+      {added && <div className="oj-tied" role="status">
+        <span>✓ Added: {added.name}</span>
+        {find(added.rowId) && <button type="button" className="oj-btn" onClick={() => { addForm.close(); onOpen(find(added.rowId).id); }}>Open the job</button>}
+      </div>}
+      <div><button type="button" className="oj-btn" onClick={() => { setOpened(true); addForm.open(); }}>+ Add a job</button></div>
+    </>
+  );
+  const field = (name, label, props = {}) => (
+    <label className="oj-field"><span>{label}</span><input type="text" autoComplete="off" disabled={busy} value={form[name]} onChange={(e) => addForm.change(name, e.target.value)} {...props} /></label>
+  );
+  const day = (name, label) => field(name, label, { type: 'date', min: '2020-01-01', max: '2040-12-31', onBlur: (e) => { const v = typedDay(e.target.value); if (v && v !== e.target.value) addForm.change(name, v); } });
+  const other = problem?.job && find(problem.job.rowId);
+  const text = (j) => { const n = nameParts(j); return [n.who, n.rooms, n.number && `#\u00a0${n.number}`].filter(Boolean).join(', '); };
+  const yes = (label, said) => <button type="button" className="oj-btn go" onClick={() => submit(said)}>{label}</button>;
+  return (
+    <form className="oj-box" aria-label="Add a job" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      <h3>Add a job</h3>
+      <p className="oj-note">For a repair, warranty or rush job. A job with a paid deposit comes in by itself.</p>
+      <div className="oj-fields">
+        {field('customer', 'Customer', { autoFocus: opened, required: true, maxLength: 120 })}
+        {field('work', 'Rooms or work (if you like)', { maxLength: 140 })}
+        {field('number', 'Invoice number (if there is one)', { inputMode: 'numeric', pattern: '\\s*#?\\s*0*[1-9][0-9]{2,5}\\s*', title: '3 to 6 digits', maxLength: 10 })}
+        <span className="oj-gap" />
+        {day('deliveryOn', 'Delivery day (if known)')}
+        {day('installOn', 'Install day (if known)')}
+      </div>
+      <DayOrder delivery={form.deliveryOn} install={form.installOn} />
+      {problem?.deal ? <div className="oj-alarm" role="alert">
+        <span>{problem.error}. Is this that job?</span>
+        {yes('Yes, that job', { isDeal: problem.deal.id })}
+        <button type="button" className="oj-btn" onClick={addForm.notThatDeal}>No</button>
+      </div> : problem?.jobs ? <div className="oj-alarm" role="alert">
+        <span>Is it {problem.jobs.length > 1 ? 'one of these' : 'this one'}?</span>
+        {problem.jobs.map((j) => <span key={j.rowId} className="oj-row"><strong>{text(find(j.rowId) ?? j)}</strong>{find(j.rowId) && <button type="button" className="oj-btn" onClick={() => onOpen(find(j.rowId).id)}>Open that job</button>}</span>)}
+        {yes('No, a new job', { isNew: true })}
+      </div> : problem && <div className="oj-alarm" role="alert">
+        <span>! {problem.lost ? `${problem.error}. Try again: it will not be added twice` : `Not added. ${problem.error}`}.</span>
+        {other && <button type="button" className="oj-btn" onClick={() => { addForm.close(); onOpen(other.id); }}>Open that job</button>}
+      </div>}
+      <div className="oj-row">
+        {!problem?.deal && !problem?.jobs && <button type="submit" className="oj-btn go" disabled={busy || !form.customer.trim()}>{busy ? 'One moment…' : problem && !problem.job ? 'Try again' : 'Add'}</button>}
+        <button type="button" className="oj-btn" disabled={busy} onClick={() => { if (problem) portal.reload(); addForm.close(); }}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
 /** Brings the open rows of the punch list sheet over, once: first what would come, then a button to do it. */
 export function PunchImport({ portal, onDone }) {
   const [found, setFound] = useState(null);
@@ -183,6 +248,7 @@ export default function OfficeJobs({ jobs, sections, looseVisits, portal, datesK
         {ready.map(row)}
         {deals && !deals.length && !ready.length && !error && <p className="oj-empty">Nothing waiting. A job shows up here when its deposit is paid.</p>}
         {!deals && !error && <p className="oj-empty">Checking for new jobs…</p>}
+        <AddJob portal={portal} jobs={jobs} onOpen={onOpen} onAdded={onStarted} />
       </Group>
       <Group title="In the shop" count={shop.length}>
         {shop.length ? shop.map(row) : <p className="oj-empty">No jobs in the shop.</p>}

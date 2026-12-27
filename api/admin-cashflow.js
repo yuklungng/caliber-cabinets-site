@@ -3,6 +3,7 @@ import './_lib/readonly.js';
 import { createClient } from '@supabase/supabase-js';
 import { batchGetDealStages, createDealNote, getAllPipelineDeals } from './_lib/hubspot.js';
 import { checkAuth } from './_lib/auth.js';
+import { testDeals, withTestSchedule } from './_lib/testLead.js';
 import { startConnect, completeConnect, getConnectionStatus, disconnect as qbDisconnect, qbQuery, qbGetInvoice, qbGetEstimate, qbGetInvoicesForCustomer, qbGetPaymentsForCustomer } from './_lib/quickbooks.js';
 import { syncLedger, readLedger, reportCheck, liveCustomerBalances } from './_lib/qbo-ledger.js';
 
@@ -536,7 +537,7 @@ async function getDealsWithSchedule(supabase, { syncQbo = false, force = false, 
     })),
   ];
 
-  if (deals.length === 0) return [];
+  if (deals.length === 0 && testDeals().length === 0) return [];
 
   // 4. Default settings for auto-generating missing stage rows
   const { data: settingsRows } = await supabase
@@ -707,6 +708,9 @@ async function getDealsWithSchedule(supabase, { syncQbo = false, force = false, 
       });
     }
   }
+
+  // The preview's made-up test deal comes in here, after everything above that saves or asks QuickBooks.
+  for (const d of testDeals()) { deals.push(d); rowsByDeal[d.hubspot_deal_id] = withTestSchedule([]); }
 
   // 7. Assemble result — rows ordered by stage (deposit → production → final),
   //    then alphabetically by room within the same stage.

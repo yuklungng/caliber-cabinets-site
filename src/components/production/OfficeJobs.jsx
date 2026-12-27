@@ -157,7 +157,7 @@ function AddJob({ portal, jobs, onOpen, onAdded }) {
         <span>✓ Added: {added.name}</span>
         {find(added.rowId) && <button type="button" className="oj-btn" onClick={() => { addForm.close(); onOpen(find(added.rowId).id); }}>Open the job</button>}
       </div>}
-      <div><button type="button" className="oj-btn" onClick={() => { setOpened(true); addForm.open(); }}>+ Add a job</button></div>
+      <div className="oj-rare"><span className="oj-note">Repair, warranty or rush job with no deposit?</span> <button type="button" className="oj-btn plain" onClick={() => { setOpened(true); addForm.open(); }}>+ Add a job</button></div>
     </>
   );
   const field = (name, label, props = {}) => (
@@ -243,10 +243,11 @@ export default function OfficeJobs({ jobs, sections, looseVisits, portal, datesK
     <div className="oj">
       <SaveState saver={portal.saver} />
       <Group title="Ready to start" count={deals ? deals.length + ready.length : ready.length || '…'}>
+        <p className="oj-note">A Closed Won lead shows up here by itself when its deposit is paid.</p>
         {error && <div className="oj-alarm" role="alert"><span>! {deals ? error : `New jobs could not be checked: ${error}`}</span><button type="button" className="oj-btn" onClick={portal.loadReady}>Check again</button></div>}
         {deals?.map((d) => <DealRow key={d.dealId} deal={d} portal={portal} datesKnown={datesKnown} onStarted={onStarted} />)}
         {ready.map(row)}
-        {deals && !deals.length && !ready.length && !error && <p className="oj-empty">Nothing waiting. A job shows up here when its deposit is paid.</p>}
+        {deals && !deals.length && !ready.length && !error && <p className="oj-empty">Nothing waiting.</p>}
         {!deals && !error && <p className="oj-empty">Checking for new jobs…</p>}
         <AddJob portal={portal} jobs={jobs} onOpen={onOpen} onAdded={onStarted} />
       </Group>

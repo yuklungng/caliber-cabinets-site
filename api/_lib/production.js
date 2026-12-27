@@ -17,6 +17,7 @@ import { NOT_ON, canWrite, tableMode } from './productionMode.js';
 import { findSheet, readSheet } from './productionSheetRead.js';
 import { handleSheetCheck } from './productionCompare.js';
 import { handleFilesCopy } from './productionFiles.js';
+import { TEST_NAME, isTestDeal, withTestSchedule } from './testLead.js';
 
 // A saved phone capture in the shape of a dev_hardware_orders row, for the job list.
 const captureAsOrder = (c) => ({
@@ -351,15 +352,16 @@ export async function handleProduction(req, res, auth) {
           readAll(supabase, tbl('job_links'), 'job_ref, system, external_id, room, status, basis, decided_by, decided_at'),
           readAll(supabase, 'payment_schedule', SCHEDULE_COLS),
         ]);
-        const groups = scheduleGroups(schedule);
+        const groups = scheduleGroups(withTestSchedule(schedule));
         const links = withPortalLinks(links0, list);
         linkMap = resolveLinks(list, { links, groups, invoiceRows });
         invoiceMap = resolveInvoices(list, { invoiceRows, linkMap, groups });
-        const ids = dealIdsToName(linkMap);
+        const ids = dealIdsToName(linkMap).filter((id) => !isTestDeal(id));
         if (ids.length && process.env.HUBSPOT_ACCESS_TOKEN) {
           const names = await batchGetDealNames(ids);
           for (const l of linkMap.values()) if (l.dealId) l.name = names[l.dealId] ?? null;
         }
+        for (const l of linkMap.values()) if (isTestDeal(l.dealId)) l.name = TEST_NAME;
       } catch (e) {
         linkError = String(e.message ?? e);
         // Without the payment schedule the invoices still list, with no stages.

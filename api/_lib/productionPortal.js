@@ -37,6 +37,7 @@ import { NOT_ON } from './productionMode.js';
 import { ORDER_KINDS, SHOP_ONLY_STEPS, STATIONS, hardwareReceived, orderSeen } from '../../src/components/production/shopStages.js';
 import { ORDER_LABELS, addressOf, goingBack, likeJobs, nameParts, shortDealName, suggestJobs } from '../../src/components/production/jobRules.js';
 import { sameJobKey } from './productionFollow.js';
+import { TEST_DEAL_ID, TEST_NAME, isTestDeal } from './testLead.js';
 
 const ACTIONS = new Set(['ready', 'job-start', 'job-add', 'job-days', 'job-remove', 'job-details', 'order-save', 'order-arrived', 'visit-save', 'visit-job', 'item-save', 'item-tick', 'punch-import', 'link-decide', 'invoice-edit']);
 export const isPortalAction = (action) => ACTIONS.has(action);
@@ -453,17 +454,21 @@ async function loadReady(supabase, tbl, dealId = null) {
     for (const r of await readAll(supabase, 'qb_customer', 'id, display_name', (q) => q.in('id', part))) customerName.set(r.id, r.display_name);
   }
   // A name HubSpot does not give is taken from QuickBooks.
-  const names = process.env.HUBSPOT_ACCESS_TOKEN ? await batchGetDealNames(deals.map((d) => d.dealId)).catch(() => ({})) : {};
+  const names = process.env.HUBSPOT_ACCESS_TOKEN ? await batchGetDealNames(deals.map((d) => d.dealId).filter((id) => !isTestDeal(id))).catch(() => ({})) : {};
   for (const d of deals) {
     const customer = d.numbers.map((n) => customerOf.get(n)).find(Boolean);
-    d.name = shortDealName(names[d.dealId]) || customerName.get(customer) || (d.numbers[0] ? `Invoice ${d.numbers[0]}` : `Deal ${d.dealId}`);
+    d.name = (isTestDeal(d.dealId) && TEST_NAME) || shortDealName(names[d.dealId]) || customerName.get(customer) || (d.numbers[0] ? `Invoice ${d.numbers[0]}` : `Deal ${d.dealId}`);
     Object.assign(d, maybeSameJobs(d, { jobs, matched, customerNumbers: numbersOf.get(customer) ?? [], invoiceRows, links: read.links }));
   }
   return { deals, jobs, invoiceRows };
 }
 
+// No real deal or number goes on the test job, and it goes on no other job: that would stay behind when it is taken off.
+const TEST_STAYS = 'This is the test job, so its deal and numbers stay as they are';
+
 /** The customer of one deal, for a question. */
 async function dealCustomer(supabase, dealId, numbers) {
+  if (isTestDeal(dealId)) return TEST_NAME;
   const names = process.env.HUBSPOT_ACCESS_TOKEN ? await batchGetDealNames([dealId]).catch(() => ({})) : {};
   if (shortDealName(names[dealId])) return shortDealName(names[dealId]);
   const [invoice] = await readAll(supabase, 'qb_txn', 'doc_number, customer_id', (q) => q.eq('txn_type', 'Invoice').in('doc_number', numbers));
@@ -553,6 +558,7 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
       const { dealsOf, byDeal } = scheduleIndex(schedule);
       const [dealId, another] = dealsOf.get(number) ?? [];
       if (!dealId || another || links.some((l) => l.job_ref === row?.job_ref && l.system === DEAL_SYSTEM && l.status === 'confirmed' && l.external_id === dealId)) return null;
+      if (isTestDeal(dealId)) throw new Conflict(`#${number} is the test job. Put it in the shop under "Ready to start"`);
       const others = buildJobList({ jobs: rows.filter((r) => r.source_row_id !== row?.source_row_id), installs: [], hardware: [], headings: false });
       const at = [...dealsOfJobs(others, { dealsOf, links, invoiceRows })].find(([, id]) => id === dealId)?.[0];
       const job = at && others.find((j) => j.id === at);
@@ -700,8 +706,9 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
       if (!isId(body.rowId)) bad('rowId is required');
       const id = body.rowId;
       const gone = must(await from('production_jobs').select('*').eq('source_row_id', id).maybeSingle());
-      if (gone?.removed_at && isTypedIn(gone)) return res.status(200).json({ removed: id }); // the answer was lost
-      const { row, hasDeal } = await byHand(id);
+      const test = isTestDeal(gone?.deal_id); // the preview's test lead: taken off, it waits under "Ready to start" again
+      if (gone?.removed_at && (test || isTypedIn(gone))) return res.status(200).json({ removed: id }); // the answer was lost
+      const { row, hasDeal } = test ? { row: gone, hasDeal: false } : await byHand(id);
       if (hasDeal) throw new Conflict('This job has a deal, so it stays');
       const live = (name) => from(name).select('*').eq('job_row_id', id);
       const [items, visits, orders, ticks, lists, days, numbers, twins] = (await Promise.all([
@@ -737,7 +744,8 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
           await off('parts lists.', 'order_captures', (q) => q.in('id', ids), to, was);
         }
         await log(id, '', on, gone_);
-        must(await from('production_jobs').update({ removed_at: now, updated_at: now }).eq('source_row_id', id).is('deal_id', null));
+        const last = from('production_jobs').update({ removed_at: now, updated_at: now }).eq('source_row_id', id);
+        must(await (test ? last.eq('deal_id', TEST_DEAL_ID) : last.is('deal_id', null)));
       } catch (e) {
         // Only the answer of the last write may be lost. A job that is really gone must not get its days and numbers back.
         if (must(await from('production_jobs').select('removed_at').eq('source_row_id', id).maybeSingle())?.removed_at) return res.status(200).json({ removed: id });
@@ -751,6 +759,7 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
       const input = tidy(cleanDecision);
       const row = await jobByRef(input.jobRef);
       if (!row) return res.status(404).json({ error: 'Job not found' });
+      if (isTestDeal(input.dealId) || isTestDeal(row.deal_id)) throw new Conflict(TEST_STAYS);
       const confirm = input.decision === 'confirm';
       const mine = must(await from('job_links').select('*').eq('job_ref', input.jobRef).eq('system', DEAL_SYSTEM).eq('status', 'confirmed'));
       // Invoices added from a deal belong with that deal: changing the deal or unlinking takes them off the job. Invoices from
@@ -770,6 +779,7 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
       const input = tidy(cleanInvoiceEdit);
       const row = await jobByRef(input.jobRef);
       if (!row) return res.status(404).json({ error: 'Job not found' });
+      if (isTestDeal(row.deal_id)) throw new Conflict(TEST_STAYS);
       const own_ = row.ref_is_temp ? null : String(row.job_number);
       let rows = must(await from('job_invoices').select('*').eq('job_ref', input.jobRef).is('removed_at', null));
       // The database keeps a number on one job. When it says no, the reason is said in words.

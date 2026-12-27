@@ -15,6 +15,7 @@
  */
 import { DEAL_SYSTEM } from './productionLinks.js';
 import { readAll } from './productionJobs.js';
+import { withTestSchedule } from './testLead.js';
 
 export const DATE_COLS = 'hubspot_deal_id, room, qb_invoice_number, delivery_date, install_date';
 
@@ -134,7 +135,7 @@ export async function readFinance(supabase, jobs, { linksTable, cols = DATE_COLS
     const all = ids.length ? await readAll(supabase, 'qb_txn', 'doc_number, customer_id', (q) => invoices(q).in('customer_id', ids)) : [];
     for (const r of own) customerInvoices.set(String(r.doc_number), all.filter((x) => x.customer_id === r.customer_id && x.doc_number).map((x) => String(x.doc_number)));
   }
-  return { schedule, links, customerInvoices };
+  return { schedule: withTestSchedule(schedule), links, customerInvoices };
 }
 
 /** The jobs with their dates from Financial. hasDeal says whether the job's deal is known, so a date can be set there. */

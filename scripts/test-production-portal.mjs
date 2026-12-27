@@ -1222,6 +1222,29 @@ await check('take a job off: the last answer lost, nothing comes back for the ne
   assert.deepEqual([half.tables.dev_install_events[0].removed_at, half.tables.dev_install_events[0].delivery_on], [null, '2027-02-03']);
 });
 
+await check('the test lead: only on the preview, startable, removable, and back again; real deals stay', async () => {
+  const id = '990000099001';
+  const db = fresh({ payment_schedule: deal('11', '7001') });
+  assert.deepEqual((await call(db, 'ready')).body.deals.map((d) => d.dealId), ['11']); // the live site
+  assert.equal((await call(db, 'job-start', { dealId: id })).code, 409);
+  process.env.READ_ONLY_PREVIEW = '1';
+  try {
+    const waiting = async () => (await call(db, 'ready')).body.deals.map((d) => d.dealId).sort();
+    assert.deepEqual(await waiting(), ['11', id]);
+    for (let i = 0; i < 2; i++) {
+      const { rowId, created } = (await call(db, 'job-start', { dealId: id })).body;
+      assert.equal(created, true);
+      assert.deepEqual(await waiting(), ['11']);
+      assert.equal((await call(db, 'link-decide', { jobRef: '#99001', dealId: '11', room: null, decision: 'confirm', basis: 'manual' })).code, 409);
+      assert.equal((await call(db, 'job-remove', { rowId })).code, 200);
+      assert.deepEqual(await waiting(), ['11', id]);
+    }
+    assert.equal((await call(db, 'job-add', { ...NEW, number: '99001', isDeal: id })).code, 409); // no other job becomes the test lead's
+    const real = (await call(db, 'job-start', { dealId: '11' })).body.rowId;
+    assert.equal((await call(db, 'job-remove', { rowId: real })).code, 409);
+  } finally { delete process.env.READ_ONLY_PREVIEW; }
+});
+
 await check('small ones', () => {
   assert.equal(shortDealName('Design Consultation – Sample Person'), 'Sample Person');
   assert.equal(shopToday(new Date('2027-01-11T03:00:00Z')), '2027-01-10');

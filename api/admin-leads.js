@@ -3,6 +3,7 @@ import './_lib/readonly.js';
 import { createClient } from '@supabase/supabase-js';
 import { batchGetContactIdsByDealIds, batchGetContactProperties, batchGetDealStages, buildHubSpotObjects, createDeal, createDealNote, ensureDeclinedReasonProperties, ensureLostReasonProperties, getAllPipelineDeals, getPipelineStages, updateDealProperties, updateDealStage, upsertContact } from './_lib/hubspot.js';
 import { checkAuth } from './_lib/auth.js';
+import { withTestLead } from './_lib/testLead.js';
 
 // ─── Distance helpers (for POST ?action=add-lead) ─────────────────────────────
 const CALIBER_LAT = 37.6977;
@@ -659,7 +660,7 @@ export default async function handler(req, res) {
       }
     }
 
-    const combined = [...enriched, ...newlyDiscovered].sort(
+    const combined = withTestLead([...enriched, ...newlyDiscovered]).sort(
       (a, b) => new Date(b.created_at) - new Date(a.created_at),
     );
 

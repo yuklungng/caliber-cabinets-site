@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { unsavedWork } from '../../lib/unsavedWork.js';
 import { jobStations, orderLines, orderState } from './shopStages.js';
+import { TEST_DEAL_ID } from './testDeal.js';
 import { ORDER_LABELS, isByHand, isInstalled, missingOf, nameParts, notSavedText, openInstall, showDay, stationOf } from './jobRules.js';
 import { FactIcon, StationIcon } from './shopIcons.jsx';
 import { todayIso } from './weekSchedule.js';
@@ -354,7 +355,7 @@ export default function JobPage({ job, current, ops, saver, takeOff, nameOf, dat
             </div>
           </details>
         )}
-        {byHand && <div style={{ gridColumn: '1 / -1' }}><TakeOff job={job} takeOff={takeOff} onGone={onBack} /></div>}
+        {(byHand || (job.dealId === TEST_DEAL_ID && !job.gone)) && <div style={{ gridColumn: '1 / -1' }}><TakeOff job={job} takeOff={takeOff} onGone={onBack} /></div>}
       </div>
     </div>
   );

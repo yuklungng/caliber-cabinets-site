@@ -192,6 +192,7 @@ export default function usePortalJobs({ setData: setHere, reload, enabled }) {
     saver.drop([rowId, ...visitIds]);
     setData((d) => ({ ...d, jobs: d.jobs.filter((j) => j.rowId !== rowId) }));
     reload();
+    loadReady(); // the preview's test lead waits there again
     return null;
   }
 

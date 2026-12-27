@@ -79,3 +79,4 @@ button.oj-card:hover { border-color: var(--brand); }
 .oj-sheetline li > small { grid-column: 2; color: var(--soft); font-size: 14px; } .oj-sheetline li.bring > small { color: var(--good); font-weight: 600; } .oj-sheetline li.decide > small { color: var(--ink); font-weight: 700; }
 .oj-change { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; overflow-wrap: anywhere; } .oj-change > * { min-width: 0; white-space: pre-line; }
 @media (max-width: 560px) { .oj-sheetline li { grid-template-columns: minmax(0, 1fr); } .oj-sheetline li > small { grid-column: 1; } }
+.oj-rare { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; }

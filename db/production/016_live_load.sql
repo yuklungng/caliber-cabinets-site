@@ -4,7 +4,7 @@
 -- One transaction. It stops, and nothing is written, when a live table already holds something, when a row it means to bring
 -- does not arrive, or when a job would lose what belongs to it.
 -- Left out, because it is only from trying things out:
---   jobs typed in by hand or started here and taken off again, with everything filed under them
+--   jobs typed in by hand or started here and taken off again, and the job of the preview's test lead, with everything filed under them
 --   order lines and job details with nothing in them (an emptied color would hide the sheet's color)
 --   taps on step boxes that left no tick, and the change lines of jobs with nothing left to show for them
 --   phone photos that were discarded or failed, and the ones listed in skip_captures, with their lines
@@ -12,10 +12,12 @@
 begin;
 
 create temporary table skip_jobs on commit drop as
-  select source_row_id, job_ref from public.dev_production_jobs where origin = 'portal' and removed_at is not null;
+  select source_row_id, job_ref, deal_id is not distinct from '990000099001' as is_test from public.dev_production_jobs where origin = 'portal' and (removed_at is not null or deal_id = '990000099001');
 create temporary table skip_captures on commit drop as
   select id from public.dev_order_captures
-  where removed_at is not null or status not in ('saved', 'review') or id = 'eca01f21-0cd2-4f56-8cfc-bc7144d56af3'; -- a trial photo
+  where removed_at is not null or status not in ('saved', 'review')
+    or job_ref in (select job_ref from skip_jobs where is_test union all select 'P-' || left(source_row_id::text, 8) from skip_jobs where is_test)
+    or id = 'eca01f21-0cd2-4f56-8cfc-bc7144d56af3'; -- a trial photo
 
 do $$
 declare t text; n bigint;
@@ -35,8 +37,8 @@ create temporary view v_production_jobs as select * from public.dev_production_j
 create temporary view v_install_events  as select * from public.dev_install_events  where source_row_id not in (select source_row_id from skip_jobs);
 create temporary view v_hardware_orders as select * from public.dev_hardware_orders;
 create temporary view v_hardware_parts  as select * from public.dev_hardware_parts  where order_source_row_id not in (select id from skip_captures);
-create temporary view v_job_links       as select * from public.dev_job_links       where job_ref not in (select job_ref from skip_jobs where job_ref like 'P-%');
-create temporary view v_job_invoices    as select * from public.dev_job_invoices    where job_ref not in (select job_ref from skip_jobs where job_ref like 'P-%');
+create temporary view v_job_links       as select * from public.dev_job_links       where external_id is distinct from '990000099001' and job_ref not in (select job_ref from skip_jobs where job_ref like 'P-%' or is_test);
+create temporary view v_job_invoices    as select * from public.dev_job_invoices    where job_ref not in (select job_ref from skip_jobs where job_ref like 'P-%' or is_test);
 create temporary view v_job_step_ticks  as select * from public.dev_job_step_ticks  where job_row_id not in (select source_row_id from skip_jobs);
 create temporary view v_job_step_events as select * from public.dev_job_step_events e
   where exists (select 1 from v_job_step_ticks t where t.job_row_id = e.job_row_id and t.step = e.step);

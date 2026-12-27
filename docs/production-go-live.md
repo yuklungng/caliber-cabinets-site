@@ -5,7 +5,7 @@ Nothing here is automatic. Each step waits for a yes, and the steps before "Swit
 
 ## Before the day
 
-1. Apply `db/production/015_live_tables.sql`. It makes the live tables and two private buckets, all empty. It refuses if one is there already.
+1. Done 2026-12-27: apply `db/production/015_live_tables.sql`. It makes the live tables and two private buckets, all empty. It refuses if one is there already.
 2. Merge the module to `main` with `PRODUCTION_MODULE_ENABLED` off.
 3. Share the four Google Sheets, view only, with the read-only service account. Exactly one file may fit each sheet's name; files with "copy", "backup", "old" or "archive" in the name are passed over.
 4. The nightly backup (`api/admin-backup.js`) covers leads, settings and users only. Check that the database's own daily backups are on before the module's tables hold the only copy of anything.

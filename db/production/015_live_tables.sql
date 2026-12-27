@@ -1,5 +1,5 @@
 -- 015: the production module's live tables. Same structure as the dev_ tables after 001-014, without the prefix.
--- NOT APPLIED until go-live. Run once, in one go: any table that is there already stops the whole script and nothing is made.
+-- Applied 2026-12-27, empty until 016. Run once, in one go: any table that is there already stops the whole script and nothing is made.
 -- What each table and column is for is written in 001-014.
 -- The app keeps using the dev_ tables until PRODUCTION_DB_MODE=live, and saves nothing to these until PRODUCTION_LIVE_WRITES=1.
 -- Only new here: a portal job's number is on one live portal job (production_jobs_portal_number_uidx), so two people adding the

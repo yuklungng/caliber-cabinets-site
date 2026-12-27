@@ -6,6 +6,7 @@ import { officeSections, refText, shortDealName, nameParts } from './jobRules.js
 import usePortalJobs, { Unsaved } from './usePortalJobs.js';
 import { whoseChange } from './saveQueue.js';
 import OfficeJobs, { PunchImport } from './OfficeJobs.jsx';
+import SheetCheck from './SheetCheck.jsx';
 import JobPage, { NotSavedBar } from './JobPage.jsx';
 import VendorsView from './VendorsView.jsx';
 import CaptureView from './CaptureView.jsx';
@@ -1157,7 +1158,7 @@ export default function ProductionView() {
               onStarted={openPage} /></Unsaved>
             <div className="oj" style={{ display: 'grid', gap: '10px' }}>
               <div><button type="button" className="oj-btn plain" onClick={() => setShowAll(true)}>Show all {data.jobs.length} jobs</button></div>
-              <details className="oj-more"><summary>Google Sheets copies</summary><div><LoadSheets onLoaded={loadJobs} /><PunchImport portal={portal} onDone={loadJobs} /></div></details>
+              <details className="oj-more"><summary>Google Sheets</summary><div><SheetCheck onChanged={loadJobs} onOpen={(rowId) => { const j = data.jobs.find((x) => x.rowId === rowId); if (j) openJob(j.id); }} />{data.mode !== 'live' && <><LoadSheets onLoaded={loadJobs} /><PunchImport portal={portal} onDone={loadJobs} /></>}</div></details>
             </div>
           </>)}
 

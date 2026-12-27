@@ -33,6 +33,7 @@ import { addFinanceDates, dealsOfJobs, datesOf, jobNumbers, readFinance, schedul
 import { parseSheetDate, readRawRows } from './productionNormalize.js';
 import { stableId } from './productionSync.js';
 import { batchGetDealNames } from './hubspot.js';
+import { NOT_ON } from './productionMode.js';
 import { ORDER_KINDS, SHOP_ONLY_STEPS, STATIONS, hardwareReceived, orderSeen } from '../../src/components/production/shopStages.js';
 import { ORDER_LABELS, addressOf, goingBack, likeJobs, nameParts, shortDealName, suggestJobs } from '../../src/components/production/jobRules.js';
 import { sameJobKey } from './productionFollow.js';
@@ -356,6 +357,9 @@ export function portalJobRow(deal, rowId) {
 
 // ---- The punch list sheet ------------------------------------------------------------------------------------------------
 
+/** The return visit and the item a punch list row stands for: made from its row id, or kept with the row once those two differ. */
+export const punchIds = (rawRow) => rawRow.raw.visit ?? [stableId(`punch-visit|${rawRow.row_id}`), stableId(`punch-item|${rawRow.row_id}`)];
+
 /**
  * One raw row of the punch list sheet as a return visit and one item. That sheet has many leftover columns, so columns are
  * found by what their heading says; what is not understood is listed by name in the dry run, never dropped in silence.
@@ -383,7 +387,7 @@ export function punchFrom(rawRow) {
   const label = String(rawRow.raw.cells?.['Job Name'] ?? '').replace(/\s+/g, ' ').trim();
   const cut = (s, n) => (s ? s.slice(0, n) : null);
   return {
-    visitId: stableId(`punch-visit|${rawRow.row_id}`), itemId: stableId(`punch-item|${rawRow.row_id}`),
+    visitId: punchIds(rawRow)[0], itemId: punchIds(rawRow)[1],
     number: rawRow.raw.job_number ? String(rawRow.raw.job_number) : null, label: cut([label || 'No name on the sheet', address].filter(Boolean).join(', '), 200),
     on: on.on, time: cut(time, 60), who: cut(who, 120), phone: cut(phone, 60),
     confirmed: /^(true|yes|confirmed)/i.test(confirmed), partsReady: /ready/i.test(status) && !/not\s+ready/i.test(status),
@@ -468,11 +472,11 @@ async function dealCustomer(supabase, dealId, numbers) {
 }
 
 /** `db`: a client to use instead of the real one (the tests pass a made-up database). */
-export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }) {
+export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = () => tableMode() === 'dev', db = null }) {
   const action = req.query.action;
   const reading = req.method === 'GET' && (action === 'ready' || action === 'punch-import');
   if (!reading && (req.method !== 'POST' || action === 'ready')) return res.status(405).json({ error: 'Method not allowed' });
-  if (!reading && tableMode() !== 'dev') return res.status(403).json({ error: 'Jobs are saved only to dev_ tables for now' });
+  if (!reading && !canWrite()) return res.status(403).json({ error: NOT_ON });
   const body = req.body ?? {};
   const who = String(auth.user?.name ?? auth.user?.email ?? 'admin');
   const now = new Date().toISOString();
@@ -608,6 +612,7 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
       if (error) { // the unique index on deal_id: a second tap got here first
         const other = error.code === '23505' ? await existing() : null;
         if (other) return already(other);
+        if (error.code === '23505') throw new Conflict('One of its numbers was just put on another job. Load the page again');
         throw new Error(error.message);
       }
       await saveDetails(row.source_row_id, { stage: 'shop' });
@@ -640,6 +645,10 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, db = null }
           if (error && error.code !== '23505') throw new Error(error.message);
           created = !error;
           if (error) row = await find();
+          if (!row) { // the live tables refuse a second portal job with the number
+            await mustBeFree(job.number, await readNumbers());
+            throw new Conflict('Someone just added a job with this number. Load the page again');
+          }
           // Two people adding one number at the same moment: the first one keeps it.
           const same = job.number ? must(await from('production_jobs').select('*').eq('job_number', job.number).is('removed_at', null)) : [];
           const first = same.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || a.source_row_id.localeCompare(b.source_row_id))[0];

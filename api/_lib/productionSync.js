@@ -70,6 +70,7 @@ export function buildRecords(sheetKey, rows) {
   const header = headerKeys(rows[0] ?? []);
   const records = [];
   const stats = { blank: 0, sections: 0 };
+  const headings = []; // the lines with a name and nothing else
   let section = '';
   const ordinals = {};
 
@@ -90,7 +91,7 @@ export function buildRecords(sheetKey, rows) {
     // A name alone is a heading ("YEAR 2025"), except on the production tab when it is written the way jobs are, with a #
     // or a room in brackets: that is a job with no invoice number yet and nothing ticked.
     const unnumberedJob = sheetKey === 'production_status' && /[#(]/.test(name);
-    if (!number && onlyName && !unnumberedJob) { stats.sections++; section = name.trim(); continue; }
+    if (!number && onlyName && !unnumberedJob) { stats.sections++; section = name.trim(); headings.push({ rowNumber: i + 1, text: section }); continue; }
 
     const details = cfg.details ? norm(cells[cfg.details]) : '';
     const extra = cfg.extra.map((k) => norm(cells[k])).join('|');
@@ -119,7 +120,7 @@ export function buildRecords(sheetKey, rows) {
       exceptions,
     });
   }
-  return { records, stats };
+  return { records, stats, headings };
 }
 
 /**
@@ -263,7 +264,9 @@ export async function writeRecords({ supabase, t, sheetKey, records, sourceModif
     if (!e) inserted++;
     else if (e.content_hash !== r.hash) { updated++; versions.push({ sheet_key: sheetKey, row_id: r.rowId, raw: e.raw }); }
     else unchanged++;
-    return { sheet_key: sheetKey, row_id: r.rowId, row_number: r.rowNumber, raw: r.raw, content_hash: r.hash, last_seen_at: now, removed_at: null };
+    // The return visit a punch list row belongs to was worked out once (productionCompare.js) and goes along.
+    const raw = e?.raw?.visit ? { ...r.raw, visit: e.raw.visit } : r.raw;
+    return { sheet_key: sheetKey, row_id: r.rowId, row_number: r.rowNumber, raw, content_hash: r.hash, last_seen_at: now, removed_at: null };
   });
   for (const c of chunk(upserts, 200)) {
     const { error } = await supabase.from(t.raw).upsert(c, { onConflict: 'sheet_key,row_id' });

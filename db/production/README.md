@@ -5,9 +5,9 @@ These files are applied by hand, in order, and are never run by the app. Record 
 Rules:
 
 - New tables only. Never alter an existing table for the module (live code reads `leads` and others with `select('*')`, and the CSV export and backup restore include every column).
-- Every table is named `dev_<name>` until go-live, with RLS enabled and no policies (service role only). Go-live is a rename, or setting `PRODUCTION_DB_MODE=live` after the rename. `api/_lib/production.js` (`tbl()`) is the only place that builds these names.
+- Every table is named `dev_<name>` until go-live, with RLS enabled and no policies (service role only). The live tables are separate ones (`015`), used with `PRODUCTION_DB_MODE=live`; see `docs/production-go-live.md`. `api/_lib/production.js` (`tbl()`) is the only place that builds these names.
 - Apply to Caliber's live project only after Morris says so, with the Supabase connector showing project `jqgjgwrwrxmtdamjpctg`. A change is a write to live, so say what it does first.
-- Each file is safe to run twice (`if not exists`).
+- Each file is safe to run twice (`if not exists`); `015` and `016` refuse a second run instead.
 - Rollback: `drop table` for the `dev_` tables. Nothing else depends on them.
 
 | File | What it creates | Applied |
@@ -22,3 +22,5 @@ Rules:
 | `012_sync_source_modified_and_fk_indexes.sql` | `source_modified_at` on `dev_sync_runs` (the Google file's modified time when the run read it, so an unchanged sheet is skipped); indexes on `dev_vendor_files.superseded_by`, `dev_vendor_parts.file_id`, `dev_vendor_prices.file_id` (Supabase advisor) | 2026-12-01 to Caliber's live project as migration `dev_012_sync_source_modified_and_fk_indexes`; one nullable column and three indexes on `dev_` tables; nothing else touched |
 | `013_order_captures.sql` | `dev_order_captures` (one row per parts-list photo taken on the phone: status, the reading, who saved it); `vendor_part_id` and `match_how` on `dev_hardware_parts`; `source` on `dev_hardware_parts` may be `'capture'`; private bucket `dev-order-photos` | 2026-12-03 to Caliber's live project as migrations `dev_013_order_captures` and `dev_013b_hardware_parts_source_capture`; new `dev_` table, two nullable columns, a widened check and one bucket; nothing else touched |
 | `014_portal_jobs.sql` | `origin` and `deal_id` on `dev_production_jobs` (one live job per deal); `dev_job_details`, `dev_job_orders`, `dev_job_visits`, `dev_job_items` and `dev_job_changes`: jobs, orders, return visits and punch lists kept in the portal instead of the sheets | 2026-12-24 to Caliber's live project as migration `dev_014_portal_jobs`; five empty `dev_` tables, RLS on; two columns on a dev table; nothing else touched. Until it is, the app hides the new controls and says setup is needed |
+| `015_live_tables.sql` | The 26 live tables, the same as the `dev_` ones, plus one live portal job per job number, and the private buckets `vendor-catalogs` and `order-photos` | Not applied |
+| `016_live_load.sql` | Copies the `dev_` rows into the live tables without the trial ones, in one transaction that checks itself | Not run |

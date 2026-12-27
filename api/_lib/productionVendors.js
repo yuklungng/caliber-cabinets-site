@@ -3,11 +3,13 @@
  * Pure input cleaners and matching rules; the handler that reads and writes is productionVendorsApi.js.
  */
 
+import { bucketName } from './productionMode.js';
+
 export const PART_KINDS = ['door_style', 'drawer_front', 'drawer_box', 'hardware', 'material', 'other'];
 export const PART_STATUSES = ['review', 'active', 'retired', 'rejected'];
 export const FILE_KINDS = ['catalog', 'price_list', 'price_book'];
 export const FILE_STATUSES = ['uploading', 'uploaded', 'extracting', 'extracted', 'reviewed', 'failed'];
-export const BUCKET = 'dev-vendor-catalogs';
+export const BUCKET = bucketName('vendor-catalogs');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isId = (v) => typeof v === 'string' && UUID.test(v);

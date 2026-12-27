@@ -68,6 +68,8 @@ Visible to Mike and Morris in the portal, not buried in logs: missing job number
 
 ## Cutover
 
+Replaced 2026-12-26 by `production-go-live.md`: the sheets stay open for a while and are compared with the portal, instead of being locked on the day and written back to. The steps below are the first plan, kept for reference.
+
 1. Rehearse on a copy of the sheets and a branch database.
 2. Pick a quiet day. Protect the sheet ranges. Run a final sync.
 3. Check row counts and hashes against the sheets.

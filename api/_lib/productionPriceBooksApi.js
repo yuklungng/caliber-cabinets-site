@@ -10,6 +10,7 @@
  * didn't change; a changed number keeps the old one (prev_rate) and its table goes back to "not checked yet".
  * Which table prices a part is worked out when read (its name is printed on the table's page); links set by hand win.
  */
+import { NOT_ON } from './productionMode.js';
 import { readAll } from './productionJobs.js';
 import { BUCKET, cleanPriceTable, isId, matchPartTables, storageName, tableKey } from './productionVendors.js';
 import { canSeePrices } from './productionVendorsApi.js';
@@ -92,12 +93,12 @@ async function fullTable(supabase, t, id, { withPages = true } = {}) {
   return out;
 }
 
-export async function handlePriceBooks(req, res, auth, { tbl, tableMode }) {
+export async function handlePriceBooks(req, res, auth, { tbl, tableMode, canWrite = () => tableMode() === 'dev' }) {
   const action = req.query.action;
   const isPost = req.method === 'POST';
   res.setHeader('Cache-Control', 'no-store');
   if (!canSeePrices(auth)) return res.status(403).json({ error: 'Only the admin and the bookkeeper can see price books' });
-  if (isPost && tableMode() !== 'dev') return res.status(403).json({ error: 'Price book changes write only to dev_ tables for now' });
+  if (isPost && !canWrite()) return res.status(403).json({ error: NOT_ON });
   const t = {
     vendors: tbl('vendors'), files: tbl('vendor_files'), parts: tbl('vendor_parts'),
     tables: tbl('price_tables'), cells: tbl('price_cells'), adders: tbl('price_adders'), links: tbl('part_price_links'),

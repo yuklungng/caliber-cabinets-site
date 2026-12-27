@@ -1,7 +1,7 @@
 /* global process */
 import { isReadOnlyPreview } from './readonly.js';
-import { isSheetsConfigured, listSharedSpreadsheets, listTabs, readAllRows, readColumnLinks, readTopRows, serviceAccountEmail } from './googleSheets.js';
-import { SHEETS, addLinkColumn, buildRecords, buildCommentRecords, lastSourceModified, purgeOldVersions, removalsWaiting, sheetUnchanged, summarize, writeRecords } from './productionSync.js';
+import { isSheetsConfigured, listSharedSpreadsheets, listTabs, readColumnLinks, readTopRows, serviceAccountEmail } from './googleSheets.js';
+import { SHEETS, lastSourceModified, purgeOldVersions, removalsWaiting, sheetUnchanged, summarize, writeRecords } from './productionSync.js';
 import { MANUAL_LINE_BASE, NORMALIZERS, cleanPartInput, hardwarePartRows, matchOrdersToJobs, readRawRows, summarizeNormalized, writeHardwareParts, writeNormalized } from './productionNormalize.js';
 import { SHOP_ONLY_STEPS, applyAliases, buildJobList, mergeStepTicks, orphanOrders, readAll, shapeForShop } from './productionJobs.js';
 import { activeJobs, justFinished, stepBlocked } from '../../src/components/production/shopStages.js';
@@ -13,6 +13,10 @@ import { handlePriceBooks, isPriceBookAction } from './productionPriceBooksApi.j
 import { handleCapture, isCaptureAction } from './productionCapture.js';
 import { applyPortal, applyStage, goneJobs, handlePortal, isMissingTable, isPortalAction, looseVisits, orderLine, portalAliases, readPortal, shapeItem, shapeVisit, withPortalLinks, withoutDoubles } from './productionPortal.js';
 import { followPairs, movePortalData } from './productionFollow.js';
+import { NOT_ON, canWrite, tableMode } from './productionMode.js';
+import { findSheet, readSheet } from './productionSheetRead.js';
+import { handleSheetCheck } from './productionCompare.js';
+import { handleFilesCopy } from './productionFiles.js';
 
 // A saved phone capture in the shape of a dev_hardware_orders row, for the job list.
 const captureAsOrder = (c) => ({
@@ -35,7 +39,8 @@ const dealName = (d) => {
  * Everything the module adds is behind PRODUCTION_MODULE_ENABLED (default off),
  * so pieces can merge to main without showing anything on Mike's site. The
  * module's tables are new tables named dev_<name> until go-live. Setting
- * PRODUCTION_DB_MODE=live drops the prefix (after the tables are renamed).
+ * PRODUCTION_DB_MODE=live drops the prefix (db/production/015); see productionMode.js
+ * for what else it takes before anything is saved there.
  *
  * Mounted through admin-settings.js (?resource=production) so this adds no
  * serverless function; move it to its own api file once the function cap on
@@ -76,7 +81,7 @@ export const SHOP_ACTIONS = ['shop-jobs', 'step-set', 'order-arrived', 'item-tic
 export const isProductionModuleEnabled = () => process.env.PRODUCTION_MODULE_ENABLED === '1';
 export const isProductionSyncEnabled = () => process.env.PRODUCTION_SYNC_ENABLED === '1';
 
-export const tableMode = () => (process.env.PRODUCTION_DB_MODE === 'live' ? 'live' : 'dev');
+export { tableMode };
 export const tablePrefix = () => (tableMode() === 'live' ? '' : 'dev_');
 
 /** Table name for a module table. Throws on a name the module does not own, so a typo can never reach an existing table. */
@@ -118,12 +123,21 @@ export async function handleProduction(req, res, auth) {
   if (!auth?.isSuperAdmin && !(shopCall && auth?.user?.role === 'shop')) return res.status(403).json({ error: 'Super admin required' });
 
   // Vendors, catalogs, parts and prices (db/production/009): productionVendorsApi.js.
-  if (isVendorAction(req.query?.action)) return handleVendors(req, res, auth, { tbl, tableMode });
-  if (isPriceBookAction(req.query?.action)) return handlePriceBooks(req, res, auth, { tbl, tableMode });
+  if (isVendorAction(req.query?.action)) return handleVendors(req, res, auth, { tbl, tableMode, canWrite });
+  if (isPriceBookAction(req.query?.action)) return handlePriceBooks(req, res, auth, { tbl, tableMode, canWrite });
   // Parts lists captured with a phone camera (db/production/013): productionCapture.js. The OCR models load only on capture-read.
-  if (isCaptureAction(req.query?.action)) return handleCapture(req, res, auth, { tbl, tableMode });
+  if (isCaptureAction(req.query?.action)) return handleCapture(req, res, auth, { tbl, tableMode, canWrite });
   // Jobs kept in the portal: starting one, its orders, people, visits and punch list (db/production/014), and a job's deal and invoices: productionPortal.js.
-  if (isPortalAction(req.query?.action)) return handlePortal(req, res, auth, { tbl, tableMode });
+  if (isPortalAction(req.query?.action)) return handlePortal(req, res, auth, { tbl, tableMode, canWrite });
+
+  // What changed in a Google Sheet since its saved copy (productionCompare.js), and the pictures at go-live (productionFiles.js).
+  if (req.query?.action === 'sheet-check' || req.query?.action === 'files-copy') {
+    if (req.query.action === 'sheet-check' && !isSheetsConfigured()) return res.status(409).json({ error: 'Google Sheets is not connected here' });
+    const { createClient } = await import('@supabase/supabase-js');
+    const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+    return req.query.action === 'files-copy' ? handleFilesCopy(req, res, { tableMode, canWrite, supabase })
+      : handleSheetCheck(req, res, auth, { tbl, tableMode, canWrite, supabase });
+  }
 
   if (req.method === 'GET' && req.query?.action === 'status') {
     return res.status(200).json({
@@ -131,6 +145,8 @@ export async function handleProduction(req, res, auth) {
       syncEnabled: isProductionSyncEnabled(),
       mode: tableMode(),
       prefix: tablePrefix(),
+      canWrite: canWrite(),
+      sheetCheck: isSheetsConfigured(),
       readOnlyPreview: isReadOnlyPreview(),
       tables: TABLES.map(tbl),
     });
@@ -215,16 +231,14 @@ export async function handleProduction(req, res, auth) {
   // POST with commit=1 writes the dev_ raw tables. That needs PRODUCTION_SYNC_ENABLED=1 and dev table mode.
   if (req.query?.action === 'sync') {
     const sheetKey = String(req.query.sheet ?? '');
-    const cfg = SHEETS[sheetKey];
-    if (!cfg) return res.status(400).json({ error: 'sheet must be one of ' + Object.keys(SHEETS).join(', ') });
+    if (!SHEETS[sheetKey]) return res.status(400).json({ error: 'sheet must be one of ' + Object.keys(SHEETS).join(', ') });
     if (!isSheetsConfigured()) return res.status(200).json({ configured: false });
     const commit = req.method === 'POST' && req.query.commit === '1';
     if (commit && !isProductionSyncEnabled()) return res.status(403).json({ error: 'PRODUCTION_SYNC_ENABLED is not set' });
-    if (commit && tableMode() !== 'dev') return res.status(403).json({ error: 'Sync writes only to dev_ tables for now' });
+    if (commit && tableMode() !== 'dev') return res.status(403).json({ error: 'A whole sheet is loaded into the test tables only. Use the sheet check' });
     try {
-      const files = (await listSharedSpreadsheets()).filter((f) => /dev copy/i.test(f.name) && cfg.spreadsheet.test(f.name));
-      if (files.length !== 1) return res.status(404).json({ error: `expected one DEV COPY sheet for ${sheetKey}, found ${files.length}` });
-      const modifiedTime = files[0].modifiedTime ?? null;
+      const file = await findSheet(sheetKey, 'dev'); // a whole load only ever reads a DEV COPY
+      const modifiedTime = file.modifiedTime ?? null;
       let supabase = null;
       let t = null;
       let versionsPurged = 0;
@@ -240,19 +254,7 @@ export async function handleProduction(req, res, auth) {
           return res.status(200).json({ sheet: sheetKey, mode: 'commit', skipped: 'unchanged since the last sync', modifiedTime, versionsPurged });
         }
       }
-      const tabs = await listTabs(files[0].id);
-      const main = tabs.find((t) => t.title === cfg.tab);
-      if (!main) return res.status(404).json({ error: 'tab not found: ' + cfg.tab });
-      const rows = await readAllRows(files[0].id, main.title, main.rows);
-      // The photo cells show only a label; the Drive link behind each one is saved beside it.
-      if (sheetKey === 'hardware_orders') {
-        const idx = (rows[0] ?? []).findIndex((h) => String(h).trim() === 'Cell Image Link');
-        if (idx >= 0) addLinkColumn(rows, 'Cell Image URL', (await readColumnLinks(files[0].id, main.title, idx, main.rows)).map((c) => c.link));
-      }
-      const { records, stats } = buildRecords(sheetKey, rows);
-      const commentsTab = tabs.find((t) => t.title === 'Comments');
-      const commentRows = commentsTab ? await readAllRows(files[0].id, commentsTab.title, commentsTab.rows) : [];
-      const comments = buildCommentRecords(sheetKey, commentRows, records);
+      const { records, stats, comments } = await readSheet(file, sheetKey);
       const out = { sheet: sheetKey, mode: commit ? 'commit' : 'dry-run', jobs: summarize(records, stats), comments: summarize(comments, {}) };
       if (commit) {
         out.modifiedTime = modifiedTime;
@@ -264,7 +266,7 @@ export async function handleProduction(req, res, auth) {
       }
       return res.status(200).json(out);
     } catch (e) {
-      return res.status(502).json({ error: String(e.message ?? e) });
+      return res.status(e.status ?? 502).json({ error: String(e.message ?? e) });
     }
   }
 
@@ -415,7 +417,7 @@ export async function handleProduction(req, res, auth) {
   // A tap that puts a box back to what the sheet says deletes the tick row instead of storing it, so a later
   // tick on the sheet is not hidden by a tick made and undone here.
   if (req.method === 'POST' && req.query?.action === 'step-set') {
-    if (tableMode() !== 'dev') return res.status(403).json({ error: 'Ticking steps writes only to dev_ tables for now' });
+    if (!canWrite()) return res.status(403).json({ error: NOT_ON });
     const body = req.body ?? {};
     const rowId = typeof body.rowId === 'string' && /^[0-9a-f-]{36}$/i.test(body.rowId) ? body.rowId : '';
     const step = typeof body.step === 'string' ? body.step : '';
@@ -481,7 +483,7 @@ export async function handleProduction(req, res, auth) {
   //   part-remove POST { id }                               remove a part (kept in the table with removed_at)
   // A changed or removed part is flagged edited, so re-reading the sheet never overwrites it.
   if (req.method === 'POST' && (req.query?.action === 'part-save' || req.query?.action === 'part-remove')) {
-    if (tableMode() !== 'dev') return res.status(403).json({ error: 'Part editing writes only to dev_ tables for now' });
+    if (!canWrite()) return res.status(403).json({ error: NOT_ON });
     const body = req.body ?? {};
     const who = String(auth.user?.name ?? auth.user?.email ?? 'admin');
     const now = new Date().toISOString();
@@ -571,7 +573,7 @@ export async function handleProduction(req, res, auth) {
     if (!norm) return res.status(400).json({ error: 'sheet must be one of ' + Object.keys(NORMALIZERS).join(', ') });
     const commit = req.method === 'POST' && req.query.commit === '1';
     if (commit && !isProductionSyncEnabled()) return res.status(403).json({ error: 'PRODUCTION_SYNC_ENABLED is not set' });
-    if (commit && tableMode() !== 'dev') return res.status(403).json({ error: 'Normalize writes only to dev_ tables for now' });
+    if (commit && tableMode() !== 'dev') return res.status(403).json({ error: 'A whole sheet is loaded into the test tables only. Use the sheet check' });
     try {
       const { createClient } = await import('@supabase/supabase-js');
       const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);

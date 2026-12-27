@@ -72,3 +72,10 @@ button.oj-card:hover { border-color: var(--brand); }
   .oj-card { grid-template-columns: minmax(0, 1fr); } .oj-side { justify-items: start; text-align: left; white-space: normal; } .oj-card .oj-btn.go { width: 100%; } .oj-pick .oj-side { justify-content: flex-start; }
 }
 @media (max-width: 420px) { .oj-gap { display: none; } .oj-fields { grid-template-columns: minmax(0, 1fr); } }
+
+/* What changed in a Google Sheet (SheetCheck.jsx) */
+.oj-sheetline ul { display: grid; gap: 8px; list-style: none; }
+.oj-sheetline li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 2px 14px; padding: 8px 0 0; border-top: 1px solid var(--line); }
+.oj-sheetline li > small { grid-column: 2; color: var(--soft); font-size: 14px; } .oj-sheetline li.bring > small { color: var(--good); font-weight: 600; } .oj-sheetline li.decide > small { color: var(--ink); font-weight: 700; }
+.oj-change { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; overflow-wrap: anywhere; } .oj-change > * { min-width: 0; white-space: pre-line; }
+@media (max-width: 560px) { .oj-sheetline li { grid-template-columns: minmax(0, 1fr); } .oj-sheetline li > small { grid-column: 1; } }

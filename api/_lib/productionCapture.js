@@ -5,7 +5,7 @@
  * carries the OCR models, but the preview's Vercel plan allows 12 functions and /api already has 12. The models are
  * imported only when a photo is read, so other admin-settings calls never load them.
  *
- * The phone uploads the photo straight to the private dev-order-photos bucket with a one-time link; the server
+ * The phone uploads the photo straight to the private order-photos bucket (dev-order-photos in test) with a one-time link; the server
  * reads it with the PaddleOCR models in ./ocr (no AI service, no key). Nothing reaches a job until Mike reviews
  * the lines and saves them: then they become dev_hardware_parts rows (source 'capture', order_source_row_id = the
  * capture's id) and the job card shows them as one more hardware order. The Google Sheets are never written.
@@ -22,9 +22,10 @@
  *                                                 add a part Mike confirmed from a line that had no catalog match
  *                                                 (source 'manual', active); a new vendor name adds the vendor too
  */
+import { NOT_ON, bucketName } from './productionMode.js';
 import { matchPart, vendorKey } from './ocr/rules.js';
 
-export const PHOTO_BUCKET = 'dev-order-photos';
+export const PHOTO_BUCKET = bucketName('order-photos');
 const LINK_SECONDS = 3600;
 const MAX_LINES = 200;
 const MAX_TEXT = 300;
@@ -131,10 +132,10 @@ export function cleanNewPart(b) {
   return { vendorId, vendorName, itemNumber, name };
 }
 
-export async function handleCapture(req, res, auth, { tbl, tableMode }) {
+export async function handleCapture(req, res, auth, { tbl, tableMode, canWrite = () => tableMode() === 'dev' }) {
   const action = req.query?.action;
   const isPost = req.method === 'POST';
-  if (isPost && tableMode() !== 'dev') return res.status(403).json({ error: 'Captures write only to dev_ tables for now' });
+  if (isPost && !canWrite()) return res.status(403).json({ error: NOT_ON });
   const t = tbl('order_captures');
   const who = String(auth.user?.name ?? auth.user?.email ?? 'admin');
   const now = new Date().toISOString();

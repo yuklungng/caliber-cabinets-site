@@ -13,6 +13,7 @@
  *
  * Prices are shown and edited only by the admin (Mike) and the bookkeeper.
  */
+import { NOT_ON } from './productionMode.js';
 import { readAll } from './productionJobs.js';
 import {
   BUCKET, FILE_STATUSES, PART_KINDS, PART_STATUSES,
@@ -83,10 +84,10 @@ const shapePart = (p, links, prices) => ({
 // Search text for a PostgREST or() filter: characters that would break the filter are dropped.
 const searchTerm = (q) => String(q ?? '').replace(/[,()%*\\:"]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
 
-export async function handleVendors(req, res, auth, { tbl, tableMode }) {
+export async function handleVendors(req, res, auth, { tbl, tableMode, canWrite = () => tableMode() === 'dev' }) {
   const action = req.query.action;
   const isPost = req.method === 'POST';
-  if (isPost && tableMode() !== 'dev') return res.status(403).json({ error: 'Vendor changes write only to dev_ tables for now' });
+  if (isPost && !canWrite()) return res.status(403).json({ error: NOT_ON });
   const t = { vendors: tbl('vendors'), files: tbl('vendor_files'), parts: tbl('vendor_parts'), prices: tbl('vendor_prices') };
   const who = String(auth.user?.name ?? auth.user?.email ?? 'admin');
   const now = new Date().toISOString();

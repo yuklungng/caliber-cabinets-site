@@ -1,7 +1,7 @@
 // Checks the Shop view station helpers. Run: node scripts/test-production-shop.mjs
 import assert from 'node:assert/strict';
 import { SHOP_ONLY_STEPS as API_STEPS, buildJobList, mergeStepTicks, shapeForShop } from '../api/_lib/productionJobs.js';
-import { SHOP_ONLY_STEPS, STATIONS, activeJobs, applyTick, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, nextVisit, stationCounts, stepBlocked, stuckDays, trafficJam } from '../src/components/production/shopStages.js';
+import { SHOP_ONLY_STEPS, STATIONS, activeJobs, applyTick, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, nextVisit, readShort, readyBy, readyTarget, stationCounts, stepBlocked, stuckDays, trafficJam, writeShort } from '../src/components/production/shopStages.js';
 import { buildRecords } from '../api/_lib/productionSync.js';
 import { productionJobFrom } from '../api/_lib/productionNormalize.js';
 import { shopMayCall } from '../api/_lib/auth.js';
@@ -195,6 +195,24 @@ check('due: the delivery date until Delivered is ticked, then the install', () =
   assert.equal(dueInfo({ installs: [] }, '2026-12-24'), null);
 });
 
+check('ready by: 3 days before it leaves, never on a weekend, and gone once it is ready or left', () => {
+  assert.equal(readyBy('2027-01-07'), '2027-01-04'); // Thursday: Monday
+  assert.equal(readyBy('2027-01-05'), '2027-01-01'); assert.equal(readyBy('2027-01-06'), '2027-01-01'); // Saturday and Sunday: the Friday before
+  assert.equal(readyBy(null), null);
+  const job = { ...live(on('Paperwork In Shop')), installs: [{ deliveryOn: '2027-01-05' }] };
+  const at = (today, j = job) => { const d = dueInfo(j, today); return [d.level, readyTarget(j, d)]; };
+  assert.deepEqual(at('2026-12-31'), ['soon', '2027-01-01']); assert.deepEqual(at('2027-01-01'), ['now', '2027-01-01']);
+  assert.deepEqual(at('2027-01-06'), ['late', null]);
+  assert.equal(at('2027-01-01', { ...job, installs: [{ deliveryOn: '2027-01-05', installOn: '2027-01-06' }], steps: { ...job.steps, Delivered: true } })[1], null);
+  assert.equal(readyTarget(job, null), null);
+});
+
+check('missing wood is written and read back the same, with anything typed kept', () => {
+  assert.equal(writeShort({ counts: { Walnut: 4, MDF: 1, Maple: 0 }, other: ' blue tape ' }), '4 sheets Walnut, 1 sheet MDF, blue tape');
+  for (const t of ['4 sheets Walnut, 1 sheet MDF, blue tape', 'two sheets of 4x8 walnut', '']) assert.equal(writeShort(readShort(t)), t);
+  assert.deepEqual(readShort(null), { counts: {}, other: '' });
+});
+
 check('stuck: more than 7 days since the last tick, on the floor only', () => {
   const now = new Date('2026-12-24T12:00:00Z');
   const job = (at) => ({ ...live(on('Paperwork In Shop', 'Body Cut')), stepTicks: { 'Body Cut': { at, done: true } } });
@@ -210,6 +228,7 @@ check('the shop sign-in reaches the job list and the ticks, and nothing else', (
   assert.equal(call('POST', `${s}?resource=production&action=step-set`), true);
   assert.equal(call('POST', `${s}?resource=production&action=order-arrived`), true);
   assert.equal(call('POST', `${s}?resource=production&action=item-tick`), true);
+  assert.equal(call('POST', `${s}?resource=production&action=order-short`), true);
   for (const a of ['ready', 'job-start', 'job-details', 'order-save', 'visit-save', 'item-save', 'punch-import']) for (const m of ['GET', 'POST']) assert.equal(call(m, `${s}?resource=production&action=${a}`), false, `${m} ${a}`);
   for (const a of ['order-arrived', 'item-tick']) assert.equal(call('GET', `${s}?resource=production&action=${a}`), false);
   for (const [m, u] of [['GET', s], ['PUT', s], ['GET', `${s}?resource=production&action=jobs`], ['POST', `${s}?resource=production&action=part-save`],

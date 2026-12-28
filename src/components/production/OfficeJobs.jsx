@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { openPunch } from './shopStages.js';
+import { dueInfo, openPunch, readyTarget } from './shopStages.js';
 import { findJobs, isInstalled, missingOf, nameParts, openInstall, showDay, stationOf, suggestJobs } from './jobRules.js';
 import { StationIcon } from './shopIcons.jsx';
 import { todayIso } from './weekSchedule.js';
@@ -15,9 +15,9 @@ function Name({ who, rooms, number }) {
   return <span className="oj-name"><strong>{who}</strong><small>{[rooms, number && `#\u00a0${number}`].filter(Boolean).join(' · ')}</small></span>;
 }
 
-const Leaves = ({ delivery, install }) => {
+const Leaves = ({ delivery, install, ready }) => {
   const on = delivery ?? install;
-  return on ? <span><small>{delivery ? 'Delivery' : 'Install'}</small><b>{showDay(on)}</b></span> : null;
+  return on ? <span><small>{delivery ? 'Delivery' : 'Install'}</small><b>{showDay(on)}</b>{ready && <small>Ready by {showDay(ready)}</small>}</span> : null;
 };
 
 function JobRow({ job, today, datesKnown, onOpen }) {
@@ -25,13 +25,14 @@ function JobRow({ job, today, datesKnown, onOpen }) {
   const v = openInstall(job);
   const back = isInstalled(job);
   const missing = missingOf(job, today, { datesKnown });
+  const due = dueInfo(job, today);
   const going = job.visits.find((x) => !x.done);
   const left = openPunch(job);
   return (
     <button type="button" className="oj-card" onClick={() => onOpen(job.id)}>
       <Name {...nameParts(job)} />
       <span className="oj-side">
-        {back ? (going?.on && <span><small>Going back</small><b>{showDay(going.on)}{going.time ? `, ${going.time}` : ''}</b></span>) : <Leaves delivery={v?.deliveryOn} install={v?.installOn} />}
+        {back ? (going?.on && <span><small>Going back</small><b>{showDay(going.on)}{going.time ? `, ${going.time}` : ''}</b></span>) : <Leaves delivery={v?.deliveryOn} install={v?.installOn} ready={due?.on === (v?.deliveryOn ?? v?.installOn) ? readyTarget(job, due) : null} />}
         {at && !back && job.stage !== 'ready' && <span className="oj-at"><StationIcon station={at.key} size={26} /> {at.label}</span>}
       </span>
       {back || going ? (

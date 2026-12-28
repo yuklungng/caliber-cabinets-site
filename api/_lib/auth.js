@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 
 /**
  * The shop sign-in (admin_users.role = 'shop') is for the touchscreen everyone in the shop uses. It may call only the
- * job list for the floor, the step and punch item ticks, and "this order is here"; to every other endpoint it is not signed in.
+ * job list for the floor, the step and punch item ticks, "this order is here" and "some wood is missing"; to every other endpoint it is not signed in.
  */
 export function shopMayCall(req) {
   const path = String(req.url ?? '').split('?')[0];
@@ -11,7 +11,7 @@ export function shopMayCall(req) {
   const { resource, action } = req.query ?? {};
   if (resource === 'flags') return req.method === 'GET';
   if (resource !== 'production') return false;
-  return req.method === 'GET' ? action === 'shop-jobs' : req.method === 'POST' && ['step-set', 'order-arrived', 'item-tick'].includes(action);
+  return req.method === 'GET' ? action === 'shop-jobs' : req.method === 'POST' && ['step-set', 'order-arrived', 'order-short', 'item-tick'].includes(action);
 }
 
 /**

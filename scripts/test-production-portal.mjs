@@ -277,9 +277,9 @@ await check('visits and items: add once, tick, take off the list, and never dele
 });
 
 await check('the shop sign-in may say "here" and tick punch items, and nothing else of this', () => {
-  assert.deepEqual(SHOP_ACTIONS, ['shop-jobs', 'step-set', 'order-arrived', 'item-tick']);
+  assert.deepEqual(SHOP_ACTIONS, ['shop-jobs', 'step-set', 'order-arrived', 'order-short', 'item-tick']);
   const may = (method, action) => shopMayCall({ method, url: '/api/admin-settings?x', query: { resource: 'production', action } });
-  for (const a of ['order-arrived', 'item-tick']) { assert.equal(may('POST', a), true); assert.equal(may('GET', a), false); }
+  for (const a of ['order-arrived', 'order-short', 'item-tick']) { assert.equal(may('POST', a), true); assert.equal(may('GET', a), false); }
   for (const a of ['ready', 'job-start', 'job-details', 'order-save', 'visit-save', 'item-save', 'punch-import']) for (const m of ['GET', 'POST']) assert.equal(may(m, a), false, a);
 });
 
@@ -686,6 +686,49 @@ await check('"Here" from an old screen never clears a shortage it did not show',
   assert.equal(db.tables.dev_job_orders[0].short_arrived_on, null);
   const now = orderLine('doors', db.tables.dev_job_orders[0], {});
   assert.equal((await tap(true, orderSeen(now))).body.order.shortArrivedOn !== null, true);
+});
+
+await check('some wood is missing: said before any of it is here, holds Cut back, and "Here" ends it', async () => {
+  const db = fresh({ dev_production_jobs: [row(1, { steps: { ...row(1).steps, 'Paperwork In Shop': true } })] });
+  const say = (note, seen) => call(db, 'order-short', { rowId: uid(1), note, seen });
+  const here = (done) => call(db, 'order-arrived', { rowId: uid(1), kind: 'materials', done });
+  const job = async () => listOf(db.tables.dev_production_jobs, await readPortal(db, (n) => `dev_${n}`))[0];
+  const a = await say('4 sheets Walnut', 'not here');
+  assert.equal(a.code, 200); assert.equal(a.body.order.here, false); assert.equal(orderState(a.body.order, TODAY), 'short');
+  let j = await job();
+  assert.equal(jobStations(j).current, 'paperwork'); assert.equal(jobNeeds(j, TODAY)[0].state, 'short');
+  assert.match(missingOf(j, TODAY).find((m) => m.key === 'materials').text, /short: 4 sheets Walnut/);
+  const logged = db.tables.dev_job_changes.length;
+  assert.equal((await say('4 sheets Walnut', 'not here')).code, 200, 'a repeat after a lost answer');
+  assert.equal(db.tables.dev_job_changes.length, logged);
+  assert.equal((await say('2 sheets Maple', 'not here')).code, 409, 'an old screen');
+  const b = (await here(true)).body.order;
+  assert.deepEqual([b.here, orderState(b, TODAY)], [true, 'here']); assert.equal(jobStations(await job()).current, 'cut');
+  const c = (await here(false)).body.order;
+  assert.deepEqual([c.here, orderState(c, TODAY)], [false, 'short'], 'Undo brings the shortage back');
+  await here(true);
+  assert.equal(orderState((await say('1 sheet MDF', 'here')).body.order, TODAY), 'short', 'found out later');
+  await say('', 'short: 1 sheet MDF');
+  assert.equal(orderState((await job()).orders[0], TODAY), 'here');
+  assert.equal((await say('x'.repeat(201))).code, 400); assert.equal((await say(undefined)).code, 400); assert.equal((await say(null)).code, 400);
+  await call(db, 'order-save', { rowId: uid(1), kind: 'materials', changes: { notNeeded: true } });
+  assert.equal((await say('1 sheet MDF')).code, 409);
+  assert.equal(db.tables.dev_job_orders.length, 1);
+});
+
+await check('missing wood: Undo keeps what came before, a new note is open again, and it is never lost from the lists', async () => {
+  const half = { arrived_on: TODAY, short_note: 'n', short_arrived_on: TODAY };
+  assert.deepEqual(arrivedChange(half, false, TODAY, true), { short_arrived_on: null });
+  assert.equal(arrivedChange({ arrived_on: 'x' }, false, TODAY, true), null);
+  assert.deepEqual(arrivedChange(half, false, TODAY), { short_arrived_on: null, arrived_on: null });
+  const db = fresh({ dev_production_jobs: [row(1, { steps: { ...row(1).steps, 'Paperwork In Shop': true } })] });
+  await call(db, 'order-short', { rowId: uid(1), note: '4 sheets Walnut' });
+  await call(db, 'order-arrived', { rowId: uid(1), kind: 'materials', done: true });
+  const o = (await call(db, 'order-save', { rowId: uid(1), kind: 'materials', changes: { shortNote: '1 sheet MDF' } })).body.order;
+  assert.equal(orderState(o, TODAY), 'short');
+  const cut = { ...row(1).steps, 'Paperwork In Shop': true, 'Body Cut': true, 'Edge banded': true, CNC: true };
+  const j = listOf([row(1, { steps: cut })], { ...EMPTY, orders: [{ job_row_id: uid(1), kind: 'materials', short_note: '4 sheets Walnut' }] })[0];
+  assert.ok(missingOf(j, TODAY).some((m) => m.key === 'materials'), 'also after Cut');
 });
 
 await check('two first saves on one order line both stay', async () => {

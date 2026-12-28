@@ -12,8 +12,10 @@
  *   job-remove    POST  { rowId, seen }                takes such a job off again; seen: what the person was told is still open on it
  *   job-details   POST  { rowId, changes }             stage, colors, address, people, note
  *   order-save    POST  { rowId, kind, changes }       materials, hardware or doors: ordered, expected, arrived, short, not needed
- *   order-arrived POST  { rowId, kind, done, seen }    "Here" on the touchscreen, and its undo (shop sign-in); seen: how the line
- *                                                      looked there, so an old screen never answers for something newer
+ *   order-arrived POST  { rowId, kind, done, seen, keep }    "Here" on the touchscreen, and its undo (shop sign-in); seen: how the line
+ *                                                      looked there, so an old screen never answers for something newer. keep: an undo that
+ *                                                      only brings back what was missing; the rest had come before
+ *   order-short   POST  { rowId, note, seen }          what is missing of the materials, from the touchscreen (shop sign-in); '' = nothing
  *   visit-save    POST  { id, rowId | jobLabel, changes, remove }
  *   visit-job     POST  { id, rowId, tied }         ties a visit and its list to a job, or (tied: false) takes them off it again
  *   item-save     POST  { id, rowId | visitId, text, remove }
@@ -39,7 +41,7 @@ import { ORDER_LABELS, addressOf, goingBack, likeJobs, nameParts, shortDealName,
 import { sameJobKey } from './productionFollow.js';
 import { TEST_DEAL_ID, TEST_NAME, isTestDeal } from './testLead.js';
 
-const ACTIONS = new Set(['ready', 'job-start', 'job-add', 'job-days', 'job-remove', 'job-details', 'order-save', 'order-arrived', 'visit-save', 'visit-job', 'item-save', 'item-tick', 'punch-import', 'link-decide', 'invoice-edit']);
+const ACTIONS = new Set(['ready', 'job-start', 'job-add', 'job-days', 'job-remove', 'job-details', 'order-save', 'order-arrived', 'order-short', 'visit-save', 'visit-job', 'item-save', 'item-tick', 'punch-import', 'link-decide', 'invoice-edit']);
 export const isPortalAction = (action) => ACTIONS.has(action);
 
 // ---- Input ----------------------------------------------------------------------------------------------------------
@@ -184,11 +186,13 @@ export const seedOrder = (line, today) => ({
   short_note: null, short_arrived_on: null, not_needed: false,
 });
 
-/** What a "Here" tap (or its undo) changes, or null when it is already so. `row` is the saved or seeded row. */
-export function arrivedChange(row, done, today) {
+/** What a "Here" tap (or its undo) changes, or null when it is already so. `row` is the saved or seeded row; keep: see order-arrived. */
+export function arrivedChange(row, done, today, keep = false) {
   const short = Boolean(row.short_note) && !row.short_arrived_on;
-  if (done) return !row.arrived_on ? { arrived_on: today } : short ? { short_arrived_on: today } : null;
-  if (row.short_note && row.short_arrived_on) return { short_arrived_on: null };
+  // Missing before any of it was here: "Here" says all of it is.
+  if (done) return !row.arrived_on ? { arrived_on: today, ...(short ? { short_arrived_on: today } : {}) } : short ? { short_arrived_on: today } : null;
+  if (row.short_note && row.short_arrived_on) return { short_arrived_on: null, ...(!keep && row.arrived_on === row.short_arrived_on ? { arrived_on: null } : {}) };
+  if (keep) return null; // what was missing was changed meanwhile
   return row.arrived_on ? { arrived_on: null } : null;
 }
 
@@ -717,7 +721,7 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
         from('install_events').select('*').eq('source_row_id', id).is('removed_at', null), from('job_invoices').select('*').eq('job_ref', row.job_ref).is('removed_at', null),
         from('production_jobs').select('source_row_id').eq('job_ref', row.job_ref).is('removed_at', null),
       ])).map(must);
-      const coming = orders.filter((o) => !o.not_needed && (o.arrived_on ? o.short_note && !o.short_arrived_on : o.ordered_on || o.due_on));
+      const coming = orders.filter((o) => !o.not_needed && ((o.short_note && !o.short_arrived_on) || (!o.arrived_on && (o.ordered_on || o.due_on))));
       const open = [
         items.length && `${items.length} on the punch list`, visits.length && (visits.length > 1 ? `${visits.length} return visits` : 'a return visit'),
         ...ORDER_KINDS.filter((k) => coming.some((o) => o.kind === k)).map((k) => `${ORDER_LABELS[k].toLowerCase()} still to come`),
@@ -848,9 +852,12 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
       return res.status(200).json({ ok: true });
     }
 
-    if (action === 'order-save' || action === 'order-arrived') {
+    if (action === 'order-save' || action === 'order-arrived' || action === 'order-short') {
+      const missing = action === 'order-short';
+      if (missing) body.kind = 'materials';
       if (!ORDER_KINDS.includes(body.kind)) bad('kind must be materials, hardware or doors');
-      const columns = action === 'order-save' ? cleanChanges('order', body.changes) : null;
+      if (missing && typeof body.note !== 'string') bad('note is required');
+      const columns = missing ? { ...cleanChanges('order', { shortNote: body.note }), short_arrived_on: null } : action === 'order-save' ? cleanChanges('order', body.changes) : null;
       if (!columns) cleanBool(body.done, 'done');
       if ([columns?.arrived_on, columns?.short_arrived_on, columns?.ordered_on].some((d) => d && d > today)) bad('That day has not come yet');
       const row = await jobRow(body.rowId, { gone: action === 'order-save' });
@@ -873,10 +880,13 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
       const saved = must(await from('job_orders').select('*').eq('job_row_id', body.rowId).eq('kind', body.kind).maybeSingle());
       const line = orderLine(body.kind, saved, job);
       const before = saved ?? seedOrder(line, today);
-      if (!columns && before.not_needed) return res.status(409).json({ error: 'This job needs none' });
-      const change = columns ?? arrivedChange(before, body.done, today);
-      if (!change) return res.status(200).json({ order: line });
-      if (!columns && body.seen !== undefined && body.seen !== orderSeen(line)) return res.status(409).json({ error: 'This was changed. Look again.' });
+      if (action !== 'order-save' && before.not_needed) return res.status(409).json({ error: 'This job needs none' });
+      const change = columns ?? arrivedChange(before, body.done, today, body.keep === true);
+      // Something else is missing now, so what came in before does not answer it.
+      if (columns?.short_note !== undefined && columns.short_note !== (before.short_note ?? null) && columns.short_arrived_on === undefined) change.short_arrived_on = null;
+      const same = missing && (before.short_note ?? null) === columns.short_note && !before.short_arrived_on; // saved before, and the answer was lost
+      if (!change || same) return res.status(200).json({ order: line });
+      if (action !== 'order-save' && body.seen !== undefined && body.seen !== orderSeen(line)) return res.status(409).json({ error: 'This was changed. Look again.' });
       const after = { ...before, ...change };
       if (!after.short_note) after.short_arrived_on = null;
       const keys = ['ordered_on', 'due_on', 'arrived_on', 'short_note', 'short_arrived_on', 'not_needed'];

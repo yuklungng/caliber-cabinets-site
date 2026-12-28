@@ -171,11 +171,13 @@ export function ShopPage() {
     }
   }, [token, signOut, load, drop]);
   const onStep = (job, step, done, label = step) => send('step-set', { job, step, done, label }, { rowId: job.rowId, step, done }, (j, d) => applyTick(j, step, d.tick));
-  const onHere = (job, kind, done, label) => send('order-arrived', { job, kind, done, label }, { rowId: job.rowId, kind, done, seen: orderSeen(job.orders.find((o) => o.kind === kind)) }, (j, d) => applyOrder(j, d.order));
+  const onHere = (job, kind, done, label, keep) => send('order-arrived', { job, kind, done, label }, { rowId: job.rowId, kind, done, ...(keep ? { keep } : {}), seen: orderSeen(job.orders.find((o) => o.kind === kind)) }, (j, d) => applyOrder(j, d.order));
+  // seen: the materials line as it was when the box was opened, so a note made on another screen meanwhile is never written over.
+  const onShort = (job, note, label, seen = orderSeen(job.orders.find((o) => o.kind === 'materials'))) => send('order-short', { job, kind: 'materials', note, label }, { rowId: job.rowId, note, seen }, (j, d) => applyOrder(j, d.order));
   const onItem = (job, item, done) => send('item-tick', { job, item: item.id, done, label: item.text }, { id: item.id, done }, (j, d) => applyItem(j, d.item));
 
   if (!token) return <SignIn onSignedIn={setToken} />;
   if (denied) return <div style={{ padding: '40px', fontSize: '22px', fontFamily: 'system-ui, sans-serif' }}><p>{denied}</p><button type="button" onClick={signOut} style={{ fontSize: '20px', padding: '14px 22px' }}>Sign in again</button></div>;
-  return <ShopTouch jobs={jobs} today={today} loadedAt={loadedAt} offline={offline} onStep={onStep} onHere={onHere} onItem={onItem} onRetry={load}
+  return <ShopTouch jobs={jobs} today={today} loadedAt={loadedAt} offline={offline} onStep={onStep} onHere={onHere} onShort={onShort} onItem={onItem} onRetry={load}
     failed={failed} onDismiss={drop} />;
 }

@@ -177,7 +177,7 @@ export function missingOf(job, today, { datesKnown = true } = {}) {
   for (const o of orderLines(job)) {
     if (!until({ materials: 'finish', hardware: 'assemble', doors: 'assemble' }[o.kind])) continue;
     // Once it is cut, the materials were clearly there, written down or not.
-    if (o.kind === 'materials' && !until('cut') && !o.orderedOn && !o.dueOn && !o.here) continue;
+    if (o.kind === 'materials' && !until('cut') && !o.orderedOn && !o.dueOn && !o.here && !o.shortNote) continue;
     const name = { materials: 'Materials', hardware: 'Hardware', doors: 'Doors' }[o.kind];
     const state = orderState(o, today);
     if (state === 'late') out.push({ key: o.kind, text: `${name} late`, late: true });

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { STATIONS, WOOD, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, openPunch, orderLines, orderState, stationCounts, stuckDays, trafficJam } from './shopStages.js';
+import { STATIONS, WOOD, WOODS, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, openPunch, orderLines, orderSeen, orderState, readShort, readyTarget, stationCounts, stuckDays, trafficJam, writeShort } from './shopStages.js';
 import { FactIcon, SignalIcon, StationIcon, StepIcon } from './shopIcons.jsx';
 import { nameParts, placesOf } from './jobRules.js';
 import './shopTouch.css';
@@ -28,7 +28,8 @@ function JobName({ job, mini }) {
 }
 
 // When the job leaves. The outline of the sign and the color of the band both carry the message; the words repeat it.
-function DueBadge({ due, big, mini, rooms }) {
+// ready: the day it has to be finished here (readyTarget).
+function DueBadge({ due, ready, today, big, mini, rooms }) {
   const level = due?.level ?? 'none';
   const [n, word] = !due ? [null, 'No date'] : level === 'ready' ? [null, 'Ready'] : level === 'punch' ? [null, 'Punch list'] : level === 'old' ? [null, 'Old date'] : dayParts(due.days);
   return (
@@ -40,6 +41,7 @@ function DueBadge({ due, big, mini, rooms }) {
           <span className="st-date"><FactIcon name={due.kind === 'Delivery' ? 'truck' : 'house'} size={28} color="currentColor" /> {fmt(due.on, DAY)} {fmt(due.on, DATE)}</span>
         )}
       </span>
+      {ready && <span className="st-date st-ready">{ready < today ? <SignalIcon level="late" size={32} /> : <FactIcon name="flag" size={28} color="currentColor" />} Ready by {fmt(ready, DAY)} {fmt(ready, DATE)}</span>}
     </span>
   );
 }
@@ -71,7 +73,7 @@ function JobCard({ job, today, onOpen, mini }) {
   return (
     <button type="button" className={`st-card ${due?.level ?? 'none'}`} onClick={() => onOpen(job.id)}>
       <span className="st-card-name"><JobName job={job} /></span>
-      <DueBadge due={due} />
+      <DueBadge due={due} ready={readyTarget(job, due)} today={today} />
       <span className="st-card-foot">
         {nextPic && <span className="st-next">{nextPic} {next ? next.label : `${left} to do`}</span>}
         <span className="st-pips" aria-label={`${here?.steps.filter((s) => s.done).length ?? 0} of ${here?.steps.length ?? 0} done here`}>
@@ -183,13 +185,13 @@ function ToPunch({ left, visit, open, onOpen }) {
   );
 }
 
-function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
+function JobScreen({ job, today, onBack, onStep, onHere, onShort, onItem, notSaved }) {
   const { stations, current } = jobStations(job);
   const [picked, setPicked] = useState(null); // a station looked at by hand; otherwise the one the job is at
   const [held, setHeld] = useState(null); // the station of the step just saved, kept in view for a moment so its tick is seen
   const [busy, setBusy] = useState(null);
   const [last, setLast] = useState(null); // what was just finished, for Undo: { name, label, station, icon, undo }
-  const [asking, setAsking] = useState(null); // a question in the middle of the screen: { kind: 'undo' | 'load' | 'finish', name, label, icon, undo }
+  const [asking, setAsking] = useState(null); // a question in the middle of the screen: { kind: 'undo' | 'load' | 'finish' | 'wood', name, label, icon, undo }
   const latest = useRef(job); // an Undo is tapped after the job has changed
   useEffect(() => { latest.current = job; }, [job]);
   const [hint, setHint] = useState(null); // why a tap did nothing: the step to do (or undo) first
@@ -222,7 +224,18 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
 
   function save(name, label, done) {
     const at = STATIONS.find((s) => s.steps.some((d) => d.name === name || d.na === name))?.key ?? station.key;
-    return run({ name, label, station: at, icon: <StepIcon step={name} station={at} size={200} />, go: (on) => (name === WOOD && !on ? undoWood() : onStep(latest.current, name, on, label)) }, done);
+    // Wood that was missing: the materials line says that all of it is here now, and that counts as the step.
+    const missing = name === WOOD && Boolean(shortOf(latest.current));
+    const came = missing && materialsOf(latest.current).here;
+    return run({ name, label, station: at, icon: <StepIcon step={name} station={at} size={200} />, go: (on) => (missing ? onHere(latest.current, 'materials', on, 'Materials', came) : name === WOOD && !on ? undoWood() : onStep(latest.current, name, on, label)) }, done);
+  }
+
+  // What wood is missing. Nothing on the list any more puts the line back as it was.
+  const askWood = () => setAsking({ kind: 'wood', note: shortOf(latest.current) ?? '', seen: orderSeen(materialsOf(latest.current)) });
+  function saveShort(note, { note: old, seen }) {
+    if (note === old) { setAsking(null); return; }
+    const label = note ? `Missing: ${note}` : 'Nothing missing';
+    run({ name: 'short', label, station: station.key, icon: <span className="st-ask-pic"><FactIcon name="materials" size={150} /></span>, go: (on) => { const now = on ? note : old; return onShort(latest.current, now, now ? 'Some missing' : 'Nothing missing', on ? seen : undefined); } }, true);
   }
 
   const point = (h) => { setLast(null); setHint(h); later('hint', HINT_MS, () => setHint(null)); };
@@ -232,9 +245,8 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
     const [pic, label] = ORDERS[line.kind];
     const wood = line.kind === 'materials';
     const held = wood && state === 'here' && stations[0].steps.find((s) => s.name === WOOD)?.undoFirst;
-    if (held) { point({ icon: 'undo', name: held.name, label: held.label, at: held.at }); return; }
-    const it = { name: line.kind, label, station: station.key, icon: <span className="st-ask-pic"><FactIcon name={pic} size={150} /></span>, go: (on) => (wood && !on ? undoWood() : onHere(latest.current, line.kind, on, label)) };
-    if (state === 'here') setAsking({ kind: 'undo', name: line.kind, label, icon: it.icon, question: 'Here?', no: 'Not here', yes: 'Here', undo: () => run(it, false) });
+    const it = { name: line.kind, label, station: station.key, icon: <span className="st-ask-pic"><FactIcon name={pic} size={150} /></span>, go: (on) => (wood && !on && state !== 'short' ? undoWood() : onHere(latest.current, line.kind, on, label, state === 'short' && line.here)) };
+    if (state === 'here') setAsking({ kind: 'undo', name: line.kind, label, icon: it.icon, question: 'Here?', no: 'Not here', yes: 'Here', undo: held ? null : () => run(it, false), some: wood });
     else run(it, true);
   }
 
@@ -254,6 +266,7 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
       return;
     }
     const byOrder = st.name === WOOD && st.passed && job.orders?.find((o) => o.kind === 'materials')?.here;
+    if (st.passed && !byOrder && st.name === WOOD && job.orders && !materialsOf(job).notNeeded) { askWood(); return; } // cut without a tick here: only what is missing can be said
     if (st.passed && !byOrder) return;
     if (byOrder ? st.undoFirst : !st.canUndo) { point({ icon: 'undo', name: st.undoFirst.name, label: st.undoFirst.label, at: st.undoFirst.at }); return; }
     const name = st.na?.on ? st.na.name : st.name;
@@ -264,6 +277,7 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
     if (!busy && Date.now() >= quietUntil.current) save(st.na.name, st.label, true);
   }
 
+  const woodShort = shortOf(job);
   const due = dueInfo(job, today);
   const distinct = (k) => [...new Set((job.installs ?? []).map((e) => e[k]).filter(Boolean))];
   // The portal's order lines replace what the sheet said about paint, doors and hardware coming in.
@@ -283,7 +297,7 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
       <header className="st-job-head">
         <button type="button" className="st-back" onClick={onBack} aria-label="Back to all jobs"><FactIcon name="back" size={60} color="currentColor" /></button>
         <h1><JobName job={job} /></h1>
-        <DueBadge due={due} big />
+        <DueBadge due={due} ready={readyTarget(job, due)} today={today} big />
       </header>
       <nav className="st-line" aria-label="Stations">
         {stations.map((s) => (
@@ -300,9 +314,10 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
             const naOn = Boolean(st.na?.on);
             const state = st.done ? 'done' : st.locked ? 'locked' : 'ready';
             const canNone = st.na && state === 'ready';
+            const some = st.name === WOOD && !st.done && job.orders; // some of the wood is missing: said here, also before the folder is in
             const cls = ['st-tile', state, st.name === nextStep && 'next', naOn && 'na', st.passed && 'passed', busy === st.name && 'busy', hint?.name === st.name && 'nudge', last?.name === st.name && 'just'];
             return (
-              <div key={st.name} className={`st-tile-wrap${st.name === nextStep ? ' next' : ''}${canNone ? ' st-half' : ''}`}>
+              <div key={st.name} className={`st-tile-wrap${st.name === nextStep ? ' next' : ''}${canNone || some ? ' st-half' : ''}`}>
                 <button type="button" className={cls.filter(Boolean).join(' ')} disabled={!job.rowId} aria-pressed={st.done} onClick={() => tap(st)}>
                   <span className="st-pic"><StepIcon step={naOn ? st.na.name : st.name} station={station.key} size={200} /></span>
                   <span className="st-tile-name">{st.label}</span>
@@ -311,6 +326,7 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
                   {state === 'locked' && <em className="st-lock"><FactIcon name="lock" size={44} color="currentColor" /></em>}
                 </button>
                 {canNone && <button type="button" className={`st-none${busy === st.na.name ? ' busy' : ''}`} onClick={() => none(st)}><span className="st-pic"><StepIcon step={st.na.name} station={station.key} size={120} /></span>None on this job</button>}
+                {some && <button type="button" className={`st-none st-some${woodShort ? ' on' : ''}${busy === 'short' ? ' busy' : ''}`} disabled={!job.rowId} onClick={() => { if (!busy && Date.now() >= quietUntil.current) askWood(); }}><span className="st-pic"><SignalIcon level="late" size={100} /></span><span>{woodShort ? `Missing: ${woodShort}` : 'Some missing'}</span></button>}
               </div>
             );
           })}
@@ -354,10 +370,12 @@ function JobScreen({ job, today, onBack, onStep, onHere, onItem, notSaved }) {
       {asking?.kind === 'load' && <LoadCheck onYes={() => save(asking.name, asking.label, true)} onClose={() => setAsking(null)} />}
       {asking?.kind === 'undo' && (
         <Ask title={asking.label} question={asking.question ?? 'Done?'} picture={asking.icon} onClose={() => setAsking(null)}>
-          <button type="button" className="yes" onClick={asking.undo}><FactIcon name="undo" size={48} color="currentColor" /> {asking.no ?? 'Not done'}</button>
+          {asking.undo && <button type="button" className="yes" onClick={asking.undo}><FactIcon name="undo" size={48} color="currentColor" /> {asking.no ?? 'Not done'}</button>}
           <button type="button" onClick={() => setAsking(null)}><FactIcon name="check" size={48} color="currentColor" /> {asking.yes ?? 'Done'}</button>
+          {asking.some && <button type="button" className="some" onClick={askWood}><SignalIcon level="late" size={48} /> Some missing</button>}
         </Ask>
       )}
+      {asking?.kind === 'wood' && <WoodShort note={asking.note} onSave={(note) => saveShort(note, asking)} onClose={() => setAsking(null)} />}
       {asking?.kind === 'finish' && (
         <Ask title={asking.label} question="Job finished?" picture={<StepIcon step={asking.name} station={station.key} size={200} />} onClose={() => setAsking(null)}>
           <button type="button" className="yes" onClick={() => setAsking(null)}><FactIcon name="back" size={48} color="currentColor" /> Not yet</button>
@@ -405,6 +423,37 @@ function LoadCheck({ onYes, onClose }) {
   );
 }
 
+const materialsOf = (job) => job.orders?.find((x) => x.kind === 'materials');
+/** What is missing of the materials now, or null. */
+const shortOf = (job) => { const o = materialsOf(job); return o && !o.notNeeded && !o.shortArrivedOn ? o.shortNote || null : null; };
+
+// Which sheets are missing: a tap on a wood is one more sheet. The office sees it on the job.
+function WoodShort({ note, onSave, onClose }) {
+  const [{ counts, other }, set] = useState(() => readShort(note));
+  // The second tap of a gloved hand on the button that opened this must not add a sheet.
+  const opened = useRef(Infinity);
+  useEffect(() => { opened.current = Date.now(); }, []);
+  const add = (wood, n) => Date.now() - opened.current >= QUIET_MS && set((s) => ({ ...s, counts: { ...s.counts, [wood]: Math.min(99, Math.max(0, (s.counts[wood] ?? 0) + n)) } }));
+  const text = writeShort({ counts, other });
+  return (
+    <Over className="st-load st-wood" label="What wood is missing?" onClose={onClose}>
+      <h2><FactIcon name="materials" size={80} /> How many sheets are missing?</h2>
+      {WOODS.map((w) => {
+        const n = counts[w] ?? 0;
+        return (
+          <div key={w} className={n ? 'on' : ''}>
+            <button type="button" aria-label={`${w}: one more sheet`} onClick={() => add(w, 1)}><strong>{w}</strong><b aria-live="polite">{n || '+'}</b></button>
+            {n > 0 && <button type="button" className="less" aria-label={`${w}: one sheet less`} onClick={() => add(w, -1)}><FactIcon name="minus" size={48} color="currentColor" /></button>}
+          </div>
+        );
+      })}
+      <input type="text" aria-label="Something else" placeholder="Something else" maxLength={45} value={other} onChange={(e) => set((s) => ({ ...s, other: e.target.value }))} />
+      <button type="button" className="back" onClick={onClose}><FactIcon name="back" size={60} color="currentColor" /> Back</button>
+      <button type="button" className="go" disabled={(!text && !note) || text.length > 200} onClick={() => onSave(text)}><FactIcon name="check" size={60} color="currentColor" /> {text.length > 200 ? 'Too long' : text || !note ? 'Save' : 'Nothing missing'}</button>
+    </Over>
+  );
+}
+
 // Stays up until it is saved or put away, on the board as well: the person may have walked off thinking it was saved.
 function NotSaved({ failed, onDismiss }) {
   const at = STATIONS.find((s) => s.steps.some((d) => d.name === failed.step || d.na === failed.step))?.key;
@@ -420,10 +469,10 @@ function NotSaved({ failed, onDismiss }) {
 }
 
 /** What a job says now about the thing a failed tap was for. */
-const isSaved = (job, f) => (f.kind ? orderState(orderLines(job).find((o) => o.kind === f.kind) ?? {}, '') === 'here'
-  : f.item ? job.punch?.find((i) => i.id === f.item)?.done === true : job.steps[f.step] === true) === f.done;
+const isSaved = (job, f) => (f.note !== undefined ? (shortOf(job) ?? '') === f.note : (f.kind ? orderState(orderLines(job).find((o) => o.kind === f.kind) ?? {}, '') === 'here'
+  : f.item ? job.punch?.find((i) => i.id === f.item)?.done === true : job.steps[f.step] === true) === f.done);
 
-export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onHere, onItem, onRetry, failed = [], onDismiss }) {
+export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onHere, onShort, onItem, onRetry, failed = [], onDismiss }) {
   const [openId, setOpenId] = useState(null);
   const open = openId && jobs?.find((j) => j.id === openId);
   const idle = useRef(null);
@@ -454,7 +503,7 @@ export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onHe
       {offline && <button type="button" className="st-offline" onClick={onRetry}><FactIcon name="wifiOff" size={44} color="currentColor" /><span>No connection. {loadedAt ? `Last updated ${loadedAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.` : ''} Tap to try again.</span><FactIcon name="retry" size={44} color="currentColor" /></button>}
       {!jobs && !offline && <p className="st-wait">Loading…</p>}
       {jobs && (open
-        ? <JobScreen key={open.id} job={open} today={today} onBack={() => setOpenId(null)} onStep={kept(onStep)} onHere={kept(onHere)} onItem={kept(onItem)} notSaved={notSaved} />
+        ? <JobScreen key={open.id} job={open} today={today} onBack={() => setOpenId(null)} onStep={kept(onStep)} onHere={kept(onHere)} onShort={kept(onShort)} onItem={kept(onItem)} notSaved={notSaved} />
         : <><Board jobs={jobs} today={today} onOpen={setOpenId} />{notSaved && <div className="st-over-board">{notSaved}</div>}</>)}
     </div>
   );

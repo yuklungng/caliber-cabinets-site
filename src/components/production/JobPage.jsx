@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { unsavedWork } from '../../lib/unsavedWork.js';
-import { jobStations, orderLines, orderState } from './shopStages.js';
+import { dueInfo, jobStations, orderLines, orderState, readyTarget } from './shopStages.js';
 import { TEST_DEAL_ID } from './testDeal.js';
 import { ORDER_LABELS, isByHand, isInstalled, missingOf, nameParts, notSavedText, openInstall, showDay, stationOf } from './jobRules.js';
 import { FactIcon, StationIcon } from './shopIcons.jsx';
@@ -139,9 +139,9 @@ function OrderLine({ job, line, ops, today }) {
           <Field type="date" label="Came in" value={line.arrivedOn} onSave={save('arrivedOn', 'came in')} today />
         </div>
       )}
-      {here && (!line.notNeeded || stuck) && <div className="oj-row">
+      {(here || line.shortNote || line.kind === 'materials') && (!line.notNeeded || stuck) && <div className="oj-row">
         <Field label="Something missing?" value={line.shortNote} onSave={save('shortNote', 'what is missing')} max={200} />
-        {line.shortNote && <Check on={Boolean(line.shortArrivedOn)} onChange={Object.assign((v) => save('shortArrivedOn', 'the rest came in')(v ? today : null), { key: saveKeys.order(job.rowId, line.kind, 'shortArrivedOn') })}>The rest came in</Check>}
+        {line.shortNote && here && <Check on={Boolean(line.shortArrivedOn)} onChange={Object.assign((v) => save('shortArrivedOn', 'the rest came in')(v ? today : null), { key: saveKeys.order(job.rowId, line.kind, 'shortArrivedOn') })}>The rest came in</Check>}
       </div>}
     </div>
   );
@@ -260,6 +260,8 @@ export default function JobPage({ job, current, ops, saver, takeOff, nameOf, dat
   const missing = current && !job.gone ? missingOf(job, today, { datesKnown }) : [];
   const date = (on, text) => (on ? showDay(on) : text || '');
   const [delivery, install] = [date(visit?.deliveryOn, visit?.deliveryText), date(visit?.installOn, visit?.installText)];
+  const due = dueInfo(job, today);
+  const ready = current && due?.on === (visit?.deliveryOn ?? visit?.installOn) ? readyTarget(job, due) : null;
   const save = (field, label) => Object.assign((v) => ops.details(job, { [field]: v }, label), { key: saveKeys.details(job.rowId, field) });
   const byHand = isByHand(job) && !job.gone;
   const saveDay = (field, label) => Object.assign((v) => ops.day(job, field, v, label), { key: saveKeys.day(job.rowId, field) });
@@ -311,6 +313,7 @@ export default function JobPage({ job, current, ops, saver, takeOff, nameOf, dat
           {visit?.own && byHand && current && <DayOrder delivery={visit.deliveryOn} install={visit.installOn} />}
           {byHand && current && (visit?.own || !(delivery || install)) ? null : delivery || install ? <div className="oj-dates"><div><span className="oj-note">Delivery</span><strong>{delivery || 'Not set'}</strong>{here('deliveryOn')}</div><div><span className="oj-note">Install</span><strong>{install || 'Not set'}</strong>{here('installOn')}</div></div>
             : <p>{datesKnown ? 'No date yet.' : 'The dates could not be read just now.'}</p>}
+          {ready && <p>Ready in the shop by <strong>{showDay(ready)}</strong></p>}
           {replaced.length > 0 && <p className="oj-note">Typed here before: {replaced.map(([label, k]) => `${label} ${showDay(typed[k])}`).join('; ')}. Financial counts now.</p>}
           <p className="oj-note">{byHand && current ? (visit && !visit.own && (delivery || install) ? 'From the schedule sheet. Set a day above to replace it.' : 'If a deal is linked below, its dates in Financial count.') : visit?.own ? (job.hasDeal ? 'Set here before the deal was linked. Set the date in Financial to replace it.' : '') : (delivery || install) && !visit?.fromFinance ? 'From the schedule sheet. Set the date in Financial to replace it.' : job.hasDeal === false ? 'Link the deal below, then set the date in Financial.' : visit?.fromFinance ? 'Change dates in Financial.' : 'Set the date in Financial.'}</p>
         </section>}

@@ -4,7 +4,7 @@ import { isSheetsConfigured, listSharedSpreadsheets, listTabs, readColumnLinks, 
 import { SHEETS, lastSourceModified, purgeOldVersions, removalsWaiting, sheetUnchanged, summarize, writeRecords } from './productionSync.js';
 import { MANUAL_LINE_BASE, NORMALIZERS, cleanPartInput, hardwarePartRows, matchOrdersToJobs, readRawRows, summarizeNormalized, writeHardwareParts, writeNormalized } from './productionNormalize.js';
 import { SHOP_ONLY_STEPS, applyAliases, buildJobList, mergeStepTicks, orphanOrders, readAll, shapeForShop } from './productionJobs.js';
-import { activeJobs, justFinished, stepBlocked } from '../../src/components/production/shopStages.js';
+import { WOOD, activeJobs, justFinished, orderState, stepBlocked } from '../../src/components/production/shopStages.js';
 import { candidateOptions, dealIdsToName, invoiceAliases, resolveInvoices, resolveLinks, scheduleGroups } from './productionLinks.js';
 import { addFinanceDates } from './productionDates.js';
 import { batchGetDealNames, getAllPipelineDeals } from './hubspot.js';
@@ -77,7 +77,7 @@ const TABLES = [
   'job_changes',
 ];
 
-export const SHOP_ACTIONS = ['shop-jobs', 'step-set', 'order-arrived', 'item-tick'];
+export const SHOP_ACTIONS = ['shop-jobs', 'step-set', 'order-arrived', 'order-short', 'item-tick'];
 
 export const isProductionModuleEnabled = () => process.env.PRODUCTION_MODULE_ENABLED === '1';
 export const isProductionSyncEnabled = () => process.env.PRODUCTION_SYNC_ENABLED === '1';
@@ -119,7 +119,7 @@ async function attachCatalog(supabase, parts) {
 
 export async function handleProduction(req, res, auth) {
   if (!isProductionModuleEnabled()) return res.status(404).json({ error: 'Not found' });
-  // The shop sign-in (role 'shop', api/_lib/auth.js) may only list the shop's jobs, tick their steps and punch items, and say that an order is here.
+  // The shop sign-in (role 'shop', api/_lib/auth.js) may only list the shop's jobs, tick their steps and punch items, and say that an order is here or what wood is missing.
   const shopCall = SHOP_ACTIONS.includes(req.query?.action);
   if (!auth?.isSuperAdmin && !(shopCall && auth?.user?.role === 'shop')) return res.status(403).json({ error: 'Super admin required' });
 
@@ -453,6 +453,9 @@ export async function handleProduction(req, res, auth) {
         supabase.from(tbl('job_visits')).select('*').eq('job_row_id', job.source_row_id).is('done_at', null).is('removed_at', null),
       ]);
       for (const r of [items, orders, visits]) if (r.error && !isMissingTable(r.error)) throw new Error(r.error.message);
+      // "Wood here" from a screen that did not know some of it is missing. One that does says so on the materials line instead.
+      const wood = (orders.data ?? []).find((o) => o.kind === 'materials');
+      if (step === WOOD && body.done && wood && orderState(orderLine('materials', wood, {}), '') === 'short') return res.status(409).json({ error: `Some wood is missing: ${wood.short_note}` });
       const blocked = stepBlocked({
         steps: now.steps, stepTicks: now.tickedBy, punch: (items.data ?? []).map(shapeItem), orders: (orders.data ?? []).map((o) => orderLine(o.kind, o, {})),
         visit: (visits.data ?? []).map(shapeVisit)[0] ?? null,

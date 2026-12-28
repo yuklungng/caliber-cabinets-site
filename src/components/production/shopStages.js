@@ -65,20 +65,21 @@ export const STATIONS = [
 export const ORDER_KINDS = ['materials', 'hardware', 'doors'];
 
 /**
- * Where one order line of a job stands: 'none' (this job needs none), 'here', 'short' (came with something missing),
+ * Where one order line of a job stands: 'none' (this job needs none), 'here', 'short' (something is missing, whether the rest came or not),
  * 'late' (the expected day has passed), 'coming' or 'unordered'. A date from the sheet is never called late: the sheet has no
  * box for "it came".
  */
 export function orderState(line, today) {
   if (line.notNeeded) return 'none';
-  if (line.here) return line.shortNote && !line.shortArrivedOn ? 'short' : 'here';
+  if (line.shortNote && !line.shortArrivedOn) return 'short';
+  if (line.here) return 'here';
   if (line.dueOn && line.dueOn < today && !line.fromSheet && !line.dueFromSheet) return 'late';
   return line.dueOn || line.dueText || line.orderedOn || line.ordered ? 'coming' : 'unordered';
 }
 const orderIn = (job, kind) => (job?.orders ?? []).some((o) => o.kind === kind && !o.fromSheet && ['here', 'none'].includes(orderState(o, '')));
 
 /** What a screen shows of an order line coming in, sent along with a tap: the server refuses a tap on something older. */
-export const orderSeen = (line) => (line.notNeeded ? 'none' : !line.here ? 'not here' : line.shortNote && !line.shortArrivedOn ? `short: ${line.shortNote}` : 'here');
+export const orderSeen = (line) => (line.notNeeded ? 'none' : line.shortNote && !line.shortArrivedOn ? `short: ${line.shortNote}` : line.here ? 'here' : 'not here');
 
 export const WOOD = 'Materials Checked';
 /**
@@ -87,6 +88,23 @@ export const WOOD = 'Materials Checked';
  */
 export const orderLines = (job) => (job?.orders ?? []).map((o) => (o.kind === 'materials' && !o.here && !o.notNeeded && job.steps?.[WOOD] === true
   ? { ...o, here: true, byTick: true, fromSheet: false } : o));
+
+/** The woods the touchscreen offers when some are missing (from the shop's own notes); anything else is typed. */
+export const WOODS = ['Maple', 'Walnut', 'White oak', 'Cherry', 'Alder', 'Plywood', 'MDF', 'Melamine'];
+/** "4 sheets Walnut, blue tape" as { counts: { Walnut: 4 }, other: 'blue tape' }, and back. */
+export function readShort(note) {
+  const counts = {};
+  const other = [];
+  for (const part of String(note ?? '').split(',').map((p) => p.trim()).filter(Boolean)) {
+    const m = /^(\d{1,2}) sheets? (.+)$/i.exec(part);
+    const wood = m && Number(m[1]) > 0 && WOODS.find((w) => w.toLowerCase() === m[2].toLowerCase());
+    if (wood && !counts[wood]) counts[wood] = Number(m[1]); else other.push(part);
+  }
+  return { counts, other: other.join(', ') };
+}
+export const writeShort = ({ counts, other }) => [
+  ...WOODS.filter((w) => counts[w] > 0).map((w) => `${counts[w]} ${counts[w] === 1 ? 'sheet' : 'sheets'} ${w}`), String(other ?? '').trim(),
+].filter(Boolean).join(', ');
 
 /** How many things on the job's punch list are still to do. */
 export const openPunch = (job) => (job?.punch ?? []).filter((i) => !i.done).length;
@@ -293,12 +311,23 @@ export function nextVisit(job, today = null) {
 export const READY_DAYS = 3; // Mike wants a job finished this many days before it leaves (2026-12-22)
 export const STUCK_DAYS = 7;
 
+/** The day a job has to be finished in the shop: READY_DAYS before it leaves, and the Friday before when that is a weekend. */
+export function readyBy(leavesOn) {
+  if (!leavesOn) return null;
+  const d = new Date(`${leavesOn}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - READY_DAYS);
+  d.setUTCDate(d.getUTCDate() - ({ 6: 1, 0: 2 }[d.getUTCDay()] ?? 0));
+  return d.toISOString().slice(0, 10);
+}
+/** The same for a card: null once it is ready, has left, or its date has passed. due: dueInfo of the job. */
+export const readyTarget = (job, due) => (due?.on && ['now', 'soon', 'ok'].includes(due.level) && !['Loaded', 'Delivered'].some((s) => job.steps?.[s] === true) ? readyBy(due.on) : null);
+
 /**
  * How soon a job leaves the shop: { kind, on, days, level }, or null with no usable date. The delivery date counts until
  * "Delivered" is ticked, then the install date.
  *   level  'punch' (installed, only the punch list left) or 'ready' (everything before loading is done and the date has not
  *          passed): neither is a warning. 'old': the date passed over two weeks ago and the sheet never closed it, so the
- *          date itself is in doubt. Otherwise 'late' (the date has passed), 'now' (inside the READY_DAYS before it leaves), 'soon' (the week before that), 'ok'
+ *          date itself is in doubt. Otherwise 'late' (the date has passed), 'now' (from the day it has to be ready, readyBy), 'soon' (the week before that), 'ok'
  */
 export function dueInfo(job, today) {
   // Somebody is going back: the day of the return visit, when one is set.
@@ -316,7 +345,7 @@ export function dueInfo(job, today) {
   const { stations } = jobStations(job);
   const level = (job?.steps?.Installed === true) ? 'punch'
     : days >= 0 && stations.slice(0, -1).every((s) => s.state === 'done') && !stations.some((s) => s.steps.some((x) => x.float && !x.done)) ? 'ready' : null;
-  return { ...(next ?? dates[dates.length - 1]), days, level: level ?? (!next ? 'old' : days < 0 ? 'late' : days <= READY_DAYS ? 'now' : days <= READY_DAYS + 7 ? 'soon' : 'ok') };
+  return { ...(next ?? dates[dates.length - 1]), days, level: level ?? (!next ? 'old' : days < 0 ? 'late' : readyBy((next ?? dates[dates.length - 1]).on) <= today ? 'now' : days <= READY_DAYS + 7 ? 'soon' : 'ok') };
 }
 
 /** True when a hardware order has come in. Free text counts only when it says so ("back ordered" does not). */

@@ -829,7 +829,7 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
           )}
         </div>
       </form>
-      {file && !reading && !result && <p style={{ ...muted, fontSize: '12px', margin: 0 }}>The PDF is read on this computer and is not uploaded. A 450-page catalog takes 10 to 15 minutes. Keep this page open and in front.</p>}
+      {file && !reading && !result && <p style={{ ...muted, fontSize: '12px', margin: 0 }}>The PDF is read on this computer and is not uploaded. A 450-page catalog takes about 5 minutes. Keep this page open.</p>}
       {result && (
         <>
           <p style={{ margin: 0, fontSize: '13px' }}>

@@ -275,7 +275,8 @@ export async function readRevashelf(file, { onProgress, signal, from = 1, to = I
         canvas.height = Math.ceil(vp.height);
         ctx.fillStyle = '#fff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+        // Drawn as for printing: on-screen drawing slows to a crawl when the browser window is behind another.
+        await page.render({ canvas, canvasContext: ctx, viewport: vp, intent: 'print' }).promise;
         // The page picture is for everyone in the office, so its prices are painted over.
         ctx.fillStyle = '#fff';
         for (const b of found.prices) ctx.fillRect(b.x0 * scale, b.y0 * scale, (b.x1 - b.x0) * scale, (b.y1 - b.y0) * scale);

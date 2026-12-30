@@ -88,8 +88,10 @@ export async function pageText(pdfjs, page, viewport) {
     if (!text) continue;
     const m = pdfjs.Util.transform(viewport.transform, it.transform);
     const size = Math.hypot(m[2], m[3]);
-    const t = { text, x0: m[4], x1: m[4] + it.width, top: m[5] - size * 0.9, size };
-    const dup = items.find((o) => Math.abs(o.top - t.top) < o.size * 0.6
+    // Text printed sideways (section tabs down the page edge) does not cover the text beside it.
+    const turned = Math.abs(m[1]) > Math.abs(m[0]);
+    const t = { text, x0: m[4], x1: m[4] + it.width, top: m[5] - size * 0.9, size, ...(turned && { turned }) };
+    const dup = items.find((o) => !o.turned === !turned && Math.abs(o.top - t.top) < o.size * 0.6
       && Math.min(o.x1, t.x1) - Math.max(o.x0, t.x0) > 0.6 * Math.min(o.x1 - o.x0, t.x1 - t.x0));
     if (!dup) items.push(t);
   }
@@ -320,7 +322,7 @@ export function nameParts(found) {
   return out.sort((a, b) => a.page - b.page).map((p) => { const { finish: _finish, ...rest } = p; return rest; });
 }
 
-function canvasBlob(canvas, quality) {
+export function canvasBlob(canvas, quality) {
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not make a picture'))), 'image/jpeg', quality));
 }
 

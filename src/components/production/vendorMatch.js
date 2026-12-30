@@ -25,6 +25,12 @@ export const READER_INFO = {
     website: 'hafele.com',
     signature: /hafele\.com|h[äa]fele/i,
   },
+  revashelf: {
+    label: 'Rev-A-Shelf (product tables with numbers like 448-BCSC-8C)',
+    vendorName: 'Rev-A-Shelf',
+    website: 'rev-a-shelf.com',
+    signature: /rev-a-shelf/i,
+  },
 };
 
 // Web addresses that say nothing about the vendor.

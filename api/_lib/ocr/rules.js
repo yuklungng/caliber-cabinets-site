@@ -168,9 +168,49 @@ export function fixPartNumbers(text) {
 
 // ---- Matching a line to a vendor catalog part ----
 
-const norm = (s) => String(s ?? '').toLowerCase().replace(/[“”″]/g, '"').replace(/[‘’′]/g, "'");
+const norm = (s) => String(s ?? '').toLowerCase().replace(/[“”″]/g, '"').replace(/[‘’′]/g, "'").replace(/[‐-―]/g, '-');
 const compact = (s) => norm(s).replace(/[^a-z0-9]/g, '');
 const tokens = (s) => norm(s).split(/[^a-z0-9"']+/).map((t) => t.replace(/["']/g, '')).filter((t) => t.length >= 2 || /^\d$/.test(t));
+
+// Letters and digits that look alike in handwriting ("4SD1-24" for 4SDI-24, "448-BCSC-SC" for 448-BCSC-5C).
+const lookAlike = (s) => s.replace(/[il]/g, '1').replace(/o/g, '0').replace(/s/g, '5').replace(/b/g, '8').replace(/z/g, '2');
+
+/**
+ * How to find a part's number in a line, or null when it is too short. Usually its letters and digits, wherever they
+ * sit in the line's own. Two kinds must stand on their own instead: a short number made only of digits (563-32 is not
+ * in 356.33.215) or ending in a letter (563-32C is not in "563-32 clear"), and one with stars, which stand for a colour code Mike may write or leave out ("3471-24-**-52").
+ */
+function numberKey(number) {
+  const n = compact(number);
+  if (n.length < 3) return null;
+  const digits = /^\d{1,7}$/.test(n);
+  const loose = !/\d/.test(n) || (n.length <= 6 && /[a-z]$/.test(n));
+  if (!digits && !loose && !String(number).includes('*')) return { n, re: null };
+  const bits = [...norm(number).matchAll(/\*+|[a-z0-9]/g)].map(([c]) => c);
+  // Stars at the end need nothing: the colour simply follows ("5373-10MP").
+  const open = bits.at(-1)[0] === '*';
+  if (open) bits.pop();
+  const body = bits.map((c) => (c[0] === '*' ? `(?:[\\s.-]?[a-z0-9]{${c.length}}(?=[\\s.-]))?` : c)).join('\\s?[.-]?\\s?');
+  return { n, re: new RegExp(`(?<![a-z0-9])(?<!\\d\\d\\.)${body}${open ? '(?![0-9])' : '(?=x\\d|[^a-z0-9]|$)'}`) };
+}
+
+// What matching needs of each part, worked out once per catalog (a relink checks every old line against every part).
+// Pass a new array when the catalog changes; one changed in place keeps its old answers.
+const prepared = new WeakMap();
+function prepare(parts) {
+  let list = prepared.get(parts);
+  if (!list || list.length !== parts.length) {
+    list = parts.map((p) => {
+      const key = numberKey(p.item_number);
+      return { p, key, look: key && key.n.length >= 5 && /[a-z]/.test(key.n) ? lookAlike(key.n) : null, models: modelCodes(p.options), guide: guideKey(p.name), words: tokens(p.name) };
+    });
+    prepared.set(parts, list);
+  }
+  return list;
+}
+// A name needs a real word to match on: "5 ft" is in far too many lines.
+const UNITS = new Set(['inch', 'feet', 'pair', 'each', 'pcs', 'set']);
+const realWord = (w) => /^[a-z]{3,}$/.test(w) && !UNITS.has(w);
 
 /**
  * Suggests a catalog part for a line: an item number that appears in the line (3+ characters, ignoring spaces and
@@ -182,29 +222,38 @@ const tokens = (s) => norm(s).split(/[^a-z0-9"']+/).map((t) => t.replace(/["']/g
 export function matchPart(text, parts) {
   const line = compact(text);
   if (!line) return null;
-  const byNumber = parts.filter((p) => { const n = compact(p.item_number); return n.length >= 3 && line.includes(n); });
+  const all = prepare(parts);
+  const written = norm(text);
+  let byNumber = all.filter(({ key }) => key && (key.re ? key.re.test(written) : line.includes(key.n)));
+  if (!byNumber.length) {
+    // The whole number as written (in one word or two), never a piece of a longer one, and not a number with its size
+    // left out ("448-BCSC"), which only looks like a finished one.
+    const words = written.split(/\s+/).map((w) => compact(w.replace(/^[([]?\d{1,3}[)\]]/, ''))).filter(Boolean);
+    const seen = new Set(words.flatMap((w, i) => [w, w + (words[i + 1] ?? '')])
+      .filter((w) => w.length >= 5 && !all.some(({ key }) => key && key.n.startsWith(w))).map(lookAlike));
+    byNumber = all.filter(({ look }) => look && seen.has(look));
+  }
   if (byNumber.length) {
-    const longest = Math.max(...byNumber.map((p) => compact(p.item_number).length));
-    const top = byNumber.filter((p) => compact(p.item_number).length === longest);
-    if (top.length === 1) return { partId: top[0].id, how: 'item_number' };
-    return null;
+    const longest = Math.max(...byNumber.map((x) => x.key.n.length));
+    const top = byNumber.filter((x) => x.key.n.length === longest);
+    return top.length === 1 ? { partId: top[0].p.id, how: 'item_number' } : null;
   }
   // A maker's own model code from the part's details ("Model: 1514-238W", Docking Drawer parts sold under Häfele numbers).
-  const byModel = parts.filter((p) => modelCodes(p.options).some((m) => line.includes(m)));
-  if (byModel.length === 1) return { partId: byModel[0].id, how: 'model' };
+  const byModel = all.filter(({ models }) => models.some((m) => line.includes(m)));
+  if (byModel.length === 1) return { partId: byModel[0].p.id, how: 'model' };
   if (byModel.length > 1) return null;
   // Drawer guides are written by length and brand only ("21" Grass guides", "18 Salice gudes heavy duty").
   const g = guideKey(text);
   if (g) {
-    const same = parts.filter((p) => guideKey(p.name) === g);
-    if (same.length === 1) return { partId: same[0].id, how: 'guide' };
+    const same = all.filter(({ guide }) => guide === g);
+    if (same.length === 1) return { partId: same[0].p.id, how: 'guide' };
     if (same.length > 1) return null;
   }
   const lineTokens = new Set(tokens(text));
-  const byName = parts.filter((p) => { const t = tokens(p.name); return t.length >= 2 && t.every((x) => lineTokens.has(x)); });
+  const byName = all.filter(({ words }) => words.length >= 2 && words.some(realWord) && words.every((x) => lineTokens.has(x)));
   if (!byName.length) return null;
-  const most = Math.max(...byName.map((p) => tokens(p.name).length));
-  const top = byName.filter((p) => tokens(p.name).length === most);
+  const most = Math.max(...byName.map(({ words }) => words.length));
+  const top = byName.filter(({ words }) => words.length === most).map(({ p }) => p);
   return top.length === 1 ? { partId: top[0].id, how: 'name' } : null;
 }
 
@@ -279,7 +328,7 @@ export function splitPart(text) {
 // Part-number shapes of vendors whose catalogs are not in the portal yet. Only a hint: Mike confirms the vendor.
 const VENDOR_PATTERNS = [
   ['Häfele', /^\d{3}\.\d{2}\.\d{3}$/],
-  ['Rev-A-Shelf', /^(4WC|5WB|5LB|4VLW|4SBSU|448-|447-|445-|443-|432-|LD-|5349)/i],
+  ['Rev-A-Shelf', /^(4[A-Z]{2,}|5WB|5LB|44[1-9][A-Z]{0,3}-|432-|LD-|5349|5373|VIB-)/i],
 ];
 
 /** A likely vendor name for a part number, or null. */

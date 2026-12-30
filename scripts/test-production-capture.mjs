@@ -79,6 +79,36 @@ check('catalog match by a maker\'s model code in the part details', () => {
   assert.equal(matchPart('60 lazy susan', dd), null);
 });
 
+check('a number with look-alike letters, or a colour code where the catalog has stars, finds its part', () => {
+  const ras = [
+    { id: 'spice', item_number: '4SDI-24', name: 'Spice insert' }, { id: 'pull5', item_number: '448-BCSC-5C', name: 'Pullout' },
+    { id: 'short', item_number: '448-BC-5C', name: 'Old pullout' }, { id: 'shelf', item_number: '5373-10-**', name: 'Pantry' },
+    { id: 'round', item_number: '3471-24-**-52', name: 'Round shelf' }, { id: 'bin', item_number: '563-32', name: 'Bin' },
+  ];
+  assert.equal(matchPart('1) 4SD1-24 spice insert', ras).partId, 'spice');
+  assert.equal(matchPart('2)448-BCSC-SC pullout', ras).partId, 'pull5');
+  assert.equal(matchPart('448-BCSC-11S pullout', ras), null); // not 448-BC-5C from inside it
+  assert.equal(matchPart('1) 5373-10MP pantry', ras).partId, 'shelf');
+  assert.equal(matchPart('3471-24-11-52', ras).partId, 'round');
+  assert.equal(matchPart('3471-24-52', ras).partId, 'round');
+  assert.equal(matchPart('356.33.215 hinge', ras), null); // 563-32 is not in it
+  assert.equal(matchPart('4) 563-32 bins', ras).partId, 'bin');
+  assert.equal(matchPart('2.563-32 bins', ras).partId, 'bin');
+  for (const x of ['563 - 32 bins', '563–32 bins', '563-32x2']) assert.equal(matchPart(x, ras).partId, 'bin', x);
+  assert.equal(matchPart('5373 - 10 - MP', ras).partId, 'shelf');
+  const letters = [...ras, { id: 'binC', item_number: '563-32C', name: 'Holder' }, { id: 'kit', item_number: 'CKIT', name: 'Tools' }];
+  assert.equal(matchPart('(2) 563-32 clear bins', letters).partId, 'bin');
+  assert.equal(matchPart('563-32 C', letters).partId, 'binC');
+  assert.equal(matchPart('magnetic kit for doors', letters), null);
+  assert.equal(matchPart('448-BCSC pullout', ras), null); // the size is missing: a person picks
+  const more = [{ id: 'cut', item_number: 'UT-15*-20', name: 'Tray' }, { id: 'left', item_number: '5371-15-**-L', name: 'Corner' },
+    { id: 'right', item_number: '5371-15-**-R', name: 'Corner' }, { id: 'ft', item_number: null, name: '5 ft' }];
+  assert.equal(matchPart('doors cut 15 x 20 x 3/4', more), null);
+  assert.equal(matchPart('5371-15 gray left', more), null);
+  assert.equal(matchPart('5371-15-GR-L', more).partId, 'left');
+  assert.equal(matchPart('rail 5 ft', more), null);
+});
+
 check('catalog match: item number first, then all name words, single winner only', () => {
   assert.deepEqual(matchPart('4WCT-3 CUTLERY TRAYS', parts), { partId: 'a', how: 'item_number' });
   assert.deepEqual(matchPart('448 BCSC 9C pullout organizer', parts), { partId: 'b', how: 'item_number' });

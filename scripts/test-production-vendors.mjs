@@ -5,6 +5,7 @@ import { canSeePrices, isVendorAction } from '../api/_lib/productionVendorsApi.j
 import { nonPartReason } from '../src/components/production/reviewHints.js';
 import { caldoorPageParts, joinTiles, nameParts } from '../src/components/production/catalogReader.js';
 import { hafelePageParts } from '../src/components/production/hafeleReader.js';
+import { chapterOf, isOpening, pictureFor, revashelfChapters, revashelfPage } from '../src/components/production/revashelfReader.js';
 import { findDomains, guessReader, guessVendor, hostOf, nameKey } from '../src/components/production/vendorMatch.js';
 
 let failed = 0;
@@ -120,6 +121,7 @@ check('vendor guess: web address, layout, earlier catalog, name, or a new vendor
 
 check('review: likely non-parts start unticked, real part names do not', () => {
   assert.equal(nonPartReason('Kitchen with Corner Drawers'), 'a room photo, not a part');
+  assert.equal(nonPartReason('Vanity Pullout Ironing Board', 'XIB-20CR'), null); // a numbered part
   assert.equal(nonPartReason('Circle Scoop (4”x2”) Black Melamine Bottom'), null);
   for (const n of ['3/4", 1/2"', '3/4”, 3/8”', 'Scalloped with', 'San Simeon RTF, (Large C-Panel) in Mission White (discontinued']) assert.ok(nonPartReason(n), n);
   for (const n of ['MP-36', 'DB-2', 'CNS #21 with MUL-1', 'Echo Wood Rift White Oak, 3 piece with 1/8"x1/8" Square-groove', 'Giovanna-280 Glass Door', 'Shaker RTF (4 Lites)']) assert.equal(nonPartReason(n), null, n);
@@ -254,9 +256,88 @@ check('Häfele reader: the index at the back (dot leaders and page numbers) is s
   assert.equal(r.blocks.length, 0);
 });
 
+// A made-up page laid out like a Rev-A-Shelf guide page: a section tab printed sideways over the table's first heading,
+// a title, wrapped and two-line cells, a second title in the same table, and pictures with their numbers under them.
+const rasPage = () => {
+  const t = (text, x0, top, size = 6, w = text.length * size * 0.5) => ({ text, x0, x1: x0 + w, top, size });
+  return [
+    { ...t('Lazy Susan', 23, 602, 9), turned: true },
+    t('4XY Series', 75, 18, 20), t('4XY-WN-15-1', 296, 370, 7), t('4XY-30-1', 506, 300, 5),
+    t('Widget Pullout w/ Rev-A-Motion', 39, 588, 7), t('®', 146, 589, 4), t('Soft-Close', 152, 588, 7),
+    t('PRODUCT', 39, 602, 5.5), t('DESCRIPTION', 90, 602, 5.5), t('DIMS', 160, 602, 5.5), t('MCO', 377, 602, 5.5), t('CAB', 440, 602, 5.5), t('FINISH', 477, 602, 5.5), t('SLP', 522, 602, 5.5),
+    t('4XY-15-1', 39, 615), t('Widget', 90, 615), t('12” W x 20” D x 19”', 160, 615), t('H', 160, 622), t('FF: 12-1/2”', 377, 611), t('FL: 12”', 377, 618), t('B15', 440, 615), t('Maple', 477, 615), t('$101.99', 522, 615),
+    t('4XY-18-**', 39, 633), t('Widget', 90, 633), t('15” W x 20” D', 160, 633), t('B18', 440, 633), t('Maple', 477, 633), t('$111.99', 522, 633),
+    t('Accessories', 39, 646, 7),
+    t('4XY-PEG-1', 39, 659), t('(4) Pegs', 90, 659), t('Maple', 477, 659), t('$9.99', 522, 659),
+    t('** Insert “MP” for Maple', 60, 690, 9),
+  ];
+};
+const rasBoxes = [{ x0: 169, y0: 60, x1: 529, y1: 290 }, { x0: 248, y0: 310, x1: 398, y1: 366 }];
+
+check('Rev-A-Shelf reader: rows, wrapped cells, a second title, and no list price', () => {
+  const r = revashelfPage(rasPage(), rasBoxes, 612, 783);
+  assert.deepEqual(r.parts.map((p) => p.itemNumber), ['4XY-15-1', '4XY-18-**', '4XY-PEG-1']);
+  assert.equal(r.parts[0].name, 'Widget Pullout w/ Rev-A-Motion® Soft-Close – Widget, Maple');
+  assert.equal(r.parts[0].options, 'Size: 12” W x 20” D x 19” H\nSmallest opening: FF: 12-1/2” FL: 12”\nCabinet: B15\nFinish: Maple');
+  assert.match(r.parts[1].options, /Insert “MP” for Maple$/);
+  assert.equal(r.parts[2].name, 'Accessories – (4) Pegs, Maple');
+  assert.ok(!JSON.stringify(r).includes('$')); // prices are for the admin and bookkeeper only
+  assert.equal(r.prices.length, 3); // and these are painted over in the page picture
+});
+
+check('Rev-A-Shelf reader: a picture by its own number, by another size, by its series, or none', () => {
+  const pics = revashelfPage(rasPage(), rasBoxes, 612, 783).captions.map((c) => ({ ...c, page: 10 }));
+  const pic = (itemNumber, page = 10, name = '') => pictureFor({ itemNumber, page, name }, pics);
+  assert.deepEqual(pics.map((c) => c.code), ['4XY-WN-15-1', '4XY-30-1', '4XY']);
+  assert.equal(pic('4XY-30-1').rect.y1, 290);
+  assert.equal(pic('4XY-15-1').code, '4XY-30-1'); // another size
+  assert.equal(pic('4XY-TALL-1').code, '4XY'); // the series' main photo
+  assert.equal(pic('4XY-PEG-1', 10, 'Accessories – (4) Pegs'), null); // a spare part is not the product in the photo
+  assert.equal(pic('4XYZ-15-1'), null); // another product whose number starts the same
+  assert.equal(pic('4XY-15-1', 40), null); // far away in the guide
+  // A single bin never stands in for a double, and sizes after a bare prefix say too little.
+  const bins = [{ code: '4QQ-15DM-1', page: 5 }, { code: '4QQ-24DM-2', page: 5 }, { code: 'ZZ-34-91', page: 5 }];
+  assert.equal(pictureFor({ itemNumber: '4QQ-18DM-2', page: 5 }, bins).code, '4QQ-24DM-2');
+  assert.equal(pictureFor({ itemNumber: 'ZZ-24-04-5', page: 5 }, bins), null);
+  assert.equal(pictureFor({ itemNumber: '4QT-18DM2', page: 5 }, [{ code: '4QT-12DM1', page: 5 }]), null);
+});
+
+check('Rev-A-Shelf reader: names in one picture, a size chart beside it, and the nearer name', () => {
+  const t = (text, x0, top, size = 7) => ({ text, x0, x1: x0 + text.length * 3, top, size });
+  const r = revashelfPage([
+    t('4XY-A-1', 90, 205), t('4XY-B-1', 290, 205), // two products side by side in one picture
+    t('4XY-C-1', 190, 262), // its own picture is below; the one above belongs to the names nearer to it
+    t('PRODUCT #', 372, 300), t('4XY-D-5', 372, 314, 6), t('4XY-D-8', 372, 326, 6),
+  ], [{ x0: 40, y0: 60, x1: 360, y1: 200 }, { x0: 150, y0: 270, x1: 360, y1: 400 }], 612, 783);
+  assert.deepEqual(r.captions.map((c) => [c.code, Math.round(c.rect.x0), Math.round(c.rect.x1)]), [['4XY-A-1', 40, 201], ['4XY-B-1', 201, 360], ['4XY-C-1', 150, 360]]);
+});
+
+check('Rev-A-Shelf reader: priced lines without a table, two products on one line, and no cabinet sizes', () => {
+  const t = (text, x0, top, size = 6) => ({ text, x0, x1: x0 + text.length * 3, top, size });
+  const r = revashelfPage([
+    t('Hood Chimney 30”', 280, 285, 8), t('ZCH30MUF1', 280, 310), t('$250.99', 364, 310), t('ZCHT30MUF1', 401, 310), t('$277.99', 478, 310), t('Maple', 510, 310),
+    t('L-XY72-SC-1', 60, 400, 8), t('72”', 158, 400, 8), t('Square Extrusion', 304, 400, 8), t('SB42', 400, 400, 8), t('$32.99', 514, 400, 8),
+  ], [], 612, 783);
+  assert.deepEqual(r.parts.map((p) => [p.itemNumber, p.name]), [
+    ['ZCH30MUF1', 'Hood Chimney 30” – Maple'], ['ZCHT30MUF1', 'Hood Chimney 30” – Maple'], ['L-XY72-SC-1', '72” Square Extrusion SB42'],
+  ]);
+});
+
+check('Rev-A-Shelf reader: chapters from the contents page, and the index is skipped', () => {
+  const t = (text, x0, top) => ({ text, x0, x1: x0 + text.length * 4, top, size: 9 });
+  const rows = [['New Products', 6], ['Waste Solutions', 66], ['Sink Solutions', 112], ['Hoods', 380], ['Index', 436], ['Homes for Our Troops', 453]];
+  const ch = revashelfChapters(rows.flatMap(([n, p], i) => [t(n, 100, 100 + i * 20), t('.'.repeat(20), 190, 100 + i * 20), t(String(p), 275, 100 + i * 20)]));
+  assert.equal(chapterOf(ch, 87), 'Waste Solutions');
+  assert.equal(chapterOf(ch, 440), 'Hoods'); // the index is not where the contents page says
+  assert.equal(isOpening(chapterOf(ch, 7)), true);
+  const index = []; for (let i = 0; i < 20; i++) index.push(t(`4XY-${i}-1`, 40, 50 + i * 12), t('......... 87', 90, 50 + i * 12));
+  assert.deepEqual(revashelfPage(index, [], 612, 783), { index: true, parts: [], captions: [], prices: [] });
+});
+
 check('Häfele catalogs are told apart from Cal Door ones', () => {
   assert.equal(guessReader('KITCHEN SOLUTIONS 2026 www.hafele.com'), 'hafele');
   assert.equal(guessReader('Echo Wood caldoor.com'), 'caldoor');
+  assert.equal(guessReader('our core Rev-A-Shelf ® product lines'), 'revashelf');
 });
 
 if (failed) { console.log(`${failed} FAILED`); process.exit(1); } else console.log('ALL PASSED');

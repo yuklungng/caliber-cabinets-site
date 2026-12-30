@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { guessColumns, parseCsv } from './csv.js';
 import { READERS, detectCatalog, readCaldoor } from './catalogReader.js';
 import { readHafele } from './hafeleReader.js';
+import { readRevashelf } from './revashelfReader.js';
 import { looksLikePriceBook } from './priceBookReader.js';
 import { PartPriceTables, PriceBookRead, PricesPanel } from './PriceBooksView.jsx';
 import { findDomains, guessVendor } from './vendorMatch.js';
@@ -392,7 +393,7 @@ function PartsPanel({ vendorId, canSeePrices }) {
                 <span style={{ fontSize: '13px', fontWeight: 600, color: '#111827' }}>{p.name}</span>
                 {p.itemNumber && <span style={{ fontSize: '12px', color: '#6b7280' }}>{p.itemNumber}</span>}
                 <span style={{ fontSize: '11px', color: '#9ca3af' }}>{kindLabel(p.kind)}{p.page ? ` · p. ${p.page}` : ''}{p.status === 'active' && !p.reviewedAt ? ' · not checked yet' : ''}</span>
-                {p.status === 'active' && !p.reviewedAt && nonPartReason(p.name) && <span style={{ fontSize: '11px', padding: '1px 5px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', justifySelf: 'start' }}>Probably not a part: {nonPartReason(p.name)}</span>}
+                {p.status === 'active' && !p.reviewedAt && nonPartReason(p.name, p.itemNumber) && <span style={{ fontSize: '11px', padding: '1px 5px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', justifySelf: 'start' }}>Probably not a part: {nonPartReason(p.name, p.itemNumber)}</span>}
                 {canSeePrices && p.price && <span style={{ fontSize: '12px', color: '#1e40af' }}>{money(p.price.price)} / {p.price.unit} <span style={{ color: '#9ca3af' }}>({fmtDay(p.price.asOf)})</span></span>}
               </button>
             ))}
@@ -593,7 +594,7 @@ function ReviewPanel({ vendorId, onCount }) {
     try {
       const d = await call('vendor-parts', { params: { vendorId, status: 'active', checked: 'no', limit: 60 } });
       // Pictures that are probably not parts (a size callout, a cut-off caption) start unticked.
-      setList(d); setPicked(new Set(d.parts.filter((p) => !nonPartReason(p.name)).map((p) => p.id))); onCount?.(d.total); setErr('');
+      setList(d); setPicked(new Set(d.parts.filter((p) => !nonPartReason(p.name, p.itemNumber)).map((p) => p.id))); onCount?.(d.total); setErr('');
     } catch (e) { setErr(e.message); }
   }, [vendorId, onCount]);
   useEffect(() => { load(); }, [load]);
@@ -632,7 +633,7 @@ function ReviewPanel({ vendorId, onCount }) {
               </span>
             </label>
             <span style={{ fontSize: '11px', color: '#9ca3af' }}>{kindLabel(p.kind)}{p.page ? ` · p. ${p.page}` : ''}</span>
-            {nonPartReason(p.name) && <span style={{ fontSize: '11px', padding: '1px 5px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', justifySelf: 'start' }}>Probably not a part: {nonPartReason(p.name)}</span>}
+            {nonPartReason(p.name, p.itemNumber) && <span style={{ fontSize: '11px', padding: '1px 5px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', justifySelf: 'start' }}>Probably not a part: {nonPartReason(p.name, p.itemNumber)}</span>}
             <button type="button" style={{ ...ctl, padding: '3px 8px', minHeight: '26px', fontSize: '12px' }} onClick={() => setEditId(editId === p.id ? null : p.id)}>{editId === p.id ? 'Close' : 'Edit'}</button>
           </div>
         ))}
@@ -725,9 +726,10 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
     try {
       const opts = { onProgress: setReading, signal: stop.current.signal };
       // A page range reads only part of a big catalog (the Häfele main catalog has 1,500 pages).
-      const r = reader === 'hafele'
-        ? await readHafele(file, { ...opts, from: Number(fromPage) || 1, to: Number(toPage) || Infinity })
-        : await readCaldoor(file, opts);
+      const range = { from: Number(fromPage) || 1, to: Number(toPage) || Infinity };
+      const r = reader === 'hafele' ? await readHafele(file, { ...opts, ...range })
+        : reader === 'revashelf' ? await readRevashelf(file, { ...opts, ...range })
+          : await readCaldoor(file, opts);
       thumbs.current.forEach((t) => URL.revokeObjectURL(t.url));
       // One thumbnail per picture (a Häfele block's parts share one), named after its first part.
       const firstOf = new Map();
@@ -807,7 +809,7 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
             {Object.entries(READERS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </Labeled>
-        {reader === 'hafele' && (
+        {reader !== 'caldoor' && (
           <Labeled label="Pages (optional)">
             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
               <input style={{ ...field, width: '80px' }} inputMode="numeric" value={fromPage} onChange={(e) => setFromPage(e.target.value.replace(/\D/g, ''))} placeholder="from" aria-label="From page" />
@@ -827,7 +829,7 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
           )}
         </div>
       </form>
-      {file && !reading && !result && <p style={{ ...muted, fontSize: '12px', margin: 0 }}>The PDF is read on this computer and is not uploaded. A large catalog takes a minute or two; keep this page open.</p>}
+      {file && !reading && !result && <p style={{ ...muted, fontSize: '12px', margin: 0 }}>The PDF is read on this computer and is not uploaded. A 450-page catalog takes 10 to 15 minutes. Keep this page open and in front.</p>}
       {result && (
         <>
           <p style={{ margin: 0, fontSize: '13px' }}>

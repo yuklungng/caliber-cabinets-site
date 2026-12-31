@@ -16,6 +16,7 @@
  *                                                      looked there, so an old screen never answers for something newer. keep: an undo that
  *                                                      only brings back what was missing; the rest had come before
  *   order-short   POST  { rowId, note, seen }          what is missing of the materials, from the touchscreen (shop sign-in); '' = nothing
+ *   order-count   POST  { rowId, id, parts: [{ id, came, was }], seen } or { rowId, undo: id }   how many of each hardware part came in (shop sign-in)
  *   visit-save    POST  { id, rowId | jobLabel, changes, remove }
  *   visit-job     POST  { id, rowId, tied }         ties a visit and its list to a job, or (tied: false) takes them off it again
  *   item-save     POST  { id, rowId | visitId, text, remove }
@@ -36,12 +37,12 @@ import { parseSheetDate, readRawRows } from './productionNormalize.js';
 import { stableId } from './productionSync.js';
 import { batchGetDealNames } from './hubspot.js';
 import { NOT_ON } from './productionMode.js';
-import { ORDER_KINDS, SHOP_ONLY_STEPS, STATIONS, hardwareReceived, orderSeen } from '../../src/components/production/shopStages.js';
+import { ORDER_KINDS, SHOP_ONLY_STEPS, STATIONS, hardwareReceived, orderSeen, hardwareParts, missingParts, ownNote } from '../../src/components/production/shopStages.js';
 import { ORDER_LABELS, addressOf, goingBack, likeJobs, nameParts, shortDealName, suggestJobs, visitsClosedBy } from '../../src/components/production/jobRules.js';
 import { sameJobKey } from './productionFollow.js';
 import { TEST_DEAL_ID, TEST_NAME, isTestDeal } from './testLead.js';
 
-const ACTIONS = new Set(['ready', 'job-start', 'job-add', 'job-days', 'job-remove', 'job-details', 'order-save', 'order-arrived', 'order-short', 'visit-save', 'visit-job', 'item-save', 'item-tick', 'punch-import', 'link-decide', 'invoice-edit']);
+const ACTIONS = new Set(['ready', 'job-start', 'job-add', 'job-days', 'job-remove', 'job-details', 'order-save', 'order-arrived', 'order-short', 'order-count', 'visit-save', 'visit-job', 'item-save', 'item-tick', 'punch-import', 'link-decide', 'invoice-edit']);
 export const isPortalAction = (action) => ACTIONS.has(action);
 
 // ---- Input ----------------------------------------------------------------------------------------------------------
@@ -135,7 +136,8 @@ export const isMissingTable = (e) => /could not find the table|relation "?[\w.]+
 export async function readPortal(supabase, tbl) {
   const live = (q) => q.is('removed_at', null).order('id');
   try {
-    const [details, orders, visits, items] = await Promise.all([
+    const [counted, details, orders, visits, items] = await Promise.all([
+      supabase.from(tbl('job_orders')).select('counted').limit(1), // not there before db/production/017
       readAll(supabase, tbl('job_details'), '*', (q) => q.order('job_row_id')),
       readAll(supabase, tbl('job_orders'), '*', (q) => q.order('id')),
       readAll(supabase, tbl('job_visits'), '*', live),
@@ -143,7 +145,8 @@ export async function readPortal(supabase, tbl) {
     ]);
     // A visit's own list is always where the visit is, also when tying the two to a job stopped halfway (visit-job).
     const jobOf = new Map(visits.map((v) => [v.id, v.job_row_id ?? null]));
-    return { setup: true, details, orders, visits, items: items.map((i) => (jobOf.has(i.visit_id) ? { ...i, job_row_id: jobOf.get(i.visit_id) } : i)) };
+    if (counted.error && !isMissingTable(counted.error) && !/counted/.test(counted.error.message)) throw new Error(counted.error.message);
+    return { setup: true, canCount: !counted.error, details, orders, visits, items: items.map((i) => (jobOf.has(i.visit_id) ? { ...i, job_row_id: jobOf.get(i.visit_id) } : i)) };
   } catch (e) {
     if (isMissingTable(e)) return { setup: false, details: [], orders: [], visits: [], items: [] };
     throw e;
@@ -171,12 +174,13 @@ export function orderLine(kind, row, job) {
     && (row.ordered_on ?? null) === sheet.orderedOn && (row.due_on ?? null) === sheet.dueOn;
   // The hardware list says when it was ordered. That day cannot be taken away here, only another one typed over it.
   const orderedFromList = kind === 'hardware' && Boolean(sheet.orderedOn) && (row?.ordered_on ?? sheet.orderedOn) === sheet.orderedOn;
-  if (!row || same) return { ...sheet, fromSheet: job.origin !== 'portal', ...(orderedFromList ? { orderedFromList } : {}) };
+  const counted = row?.counted ? { counted: { ...row.counted, before: undefined } } : {};
+  if (!row || same) return { ...sheet, fromSheet: job.origin !== 'portal', ...counted, ...(orderedFromList ? { orderedFromList } : {}) };
   return {
     kind, orderedOn: row.ordered_on ?? (kind === 'hardware' ? sheet.orderedOn : null), ordered: sheet.ordered,
     dueOn: row.due_on ?? null, dueText: row.due_on ? null : sheet.dueText, dueFromSheet: Boolean(row.due_on) && row.due_on === sheet.dueOn,
     arrivedOn: row.arrived_on ?? null, here: Boolean(row.arrived_on), shortNote: row.short_note ?? null, shortArrivedOn: row.short_arrived_on ?? null,
-    notNeeded: row.not_needed === true, fromSheet: false, ...(orderedFromList ? { orderedFromList } : {}),
+    notNeeded: row.not_needed === true, fromSheet: false, ...counted, ...(orderedFromList ? { orderedFromList } : {}),
   };
 }
 
@@ -194,6 +198,61 @@ export function arrivedChange(row, done, today, keep = false) {
   if (row.short_note && row.short_arrived_on) return { short_arrived_on: null, ...(!keep && row.arrived_on === row.short_arrived_on ? { arrived_on: null } : {}) };
   if (keep) return null; // what was missing was changed meanwhile
   return row.arrived_on ? { arrived_on: null } : null;
+}
+
+/** The counts a request sends, checked. */
+function cleanCounts(parts) {
+  const whole = (n) => Number.isInteger(n) && n >= 0 && n <= 9999;
+  if (!Array.isArray(parts) || !parts.length || parts.length > 300 || new Set(parts.map((p) => p?.id)).size !== parts.length
+    || !parts.every((p) => isId(p?.id) && whole(p.came) && whole(p.was))) bad('parts must be a list of id, came and was');
+  return parts;
+}
+
+/**
+ * The hardware line after a count: [{ id, name, need, to }]. All of them here is the same as "Here", none is "Not here", and
+ * otherwise what is missing goes in the note, before anything the office wrote there. `counted` keeps it all in one place:
+ * { id, at, note (what the count put in the note), parts: [{ id, name, came }], before (the line without the count, for Undo) }.
+ */
+export function countedChange(row, id, parts, now, today) {
+  const text = missingParts(parts.map((p) => ({ ...p, came: p.to }))) || null;
+  const none = parts.every((p) => p.to === 0);
+  const { before: _, ...old } = row.counted ?? {};
+  const counted = {
+    id, at: now, note: none ? null : text, parts: parts.map((p) => ({ id: p.id, name: p.name, came: p.to })),
+    before: { arrived_on: row.arrived_on ?? null, short_note: row.short_note ?? null, short_arrived_on: row.short_arrived_on ?? null, counted: row.counted ? old : null },
+  };
+  // All here: what the count put in the note stays there, answered, so the note can still be told apart.
+  if (!text) return { ...arrivedChange(row, true, today), counted: { ...counted, note: old.note ?? null } };
+  // What came in on an earlier day is done with. Today's may have been a wrong tap.
+  const own = ownNote({ shortNote: row.short_arrived_on && row.short_arrived_on !== today ? '' : row.short_note, counted: row.counted });
+  const both = !own ? text : own.startsWith(text) ? own : `${text}; ${own}`; // the office may have written the same
+  return { arrived_on: none ? null : row.arrived_on ?? today, short_note: none ? own || null : both.length > 200 ? own : both, short_arrived_on: null, counted };
+}
+
+/** The line as it was before the last count, or null when anyone has touched it since. */
+export function uncounted(row, id) {
+  const { counted } = row;
+  if (!counted?.before || counted.id !== id || new Date(row.updated_at).getTime() !== new Date(counted.at).getTime()) return null;
+  return { ...counted.before, counted: { ...(counted.before.counted ?? {}), undone: id } };
+}
+
+/**
+ * A part gets a better name: the counts it is in follow. ids: every part id of its order, because a count can still be under the id
+ * the part had before the sheet was read again. Counts of other orders are left alone, also when a part there has the same name.
+ */
+export async function renameCounted(from, table, { id, ids, old, name }) {
+  const { data, error } = await from(table).select('id, counted').eq('kind', 'hardware');
+  if (error && !isMissingTable(error) && !/counted/.test(error.message)) throw new Error(error.message);
+  const fix = (c) => {
+    const same = c?.parts?.filter((p) => p.name === old && ids.includes(p.id)) ?? [];
+    const it = same.find((p) => p.id === id) ?? (same.length === 1 ? same[0] : null);
+    return it ? { ...c, parts: c.parts.map((p) => (p === it ? { ...p, name } : p)) } : c;
+  };
+  for (const r of data ?? []) {
+    if (!r.counted?.parts?.some((p) => p.name === old)) continue;
+    const next = fix(r.counted);
+    if (next !== r.counted) must(await from(table).update({ counted: { ...next, ...(next.before?.counted ? { before: { ...next.before, counted: fix(next.before.counted) } } : {}) } }).eq('id', r.id));
+  }
 }
 
 export const shapeVisit = (v) => ({
@@ -257,6 +316,7 @@ export function applyPortal(list, portal) {
     const mine = (visits.get(j.rowId) ?? []).map(shapeVisit).sort((a, b) => Number(a.done) - Number(b.done) || (a.on ?? '9999').localeCompare(b.on ?? '9999'));
     return {
       ...j,
+      ...(portal.canCount ? { canCount: true } : {}),
       installs: j.installs.map((e) => ({ ...e, ...own_, ...(e === next && edited(d.confirmed) ? { confirmed: d.confirmed } : {}) })),
       paintColor: over(d.paint_color, j.paintColor), pvcTapeColor: over(d.edge_color, j.pvcTapeColor),
       address, contact, contactName, contactPhone, installer: d.installer || null,
@@ -913,13 +973,17 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
       return res.status(200).json({ ok: true });
     }
 
-    if (action === 'order-save' || action === 'order-arrived' || action === 'order-short') {
+    if (action === 'order-save' || action === 'order-arrived' || action === 'order-short' || action === 'order-count') {
       const missing = action === 'order-short';
+      const undo = action === 'order-count' && body.undo !== undefined;
+      const count = action === 'order-count' && !undo ? cleanCounts(body.parts) : null;
+      if (action === 'order-count' && !isId(undo ? body.undo : body.id)) bad('id is required');
       if (missing) body.kind = 'materials';
+      if (count || undo) body.kind = 'hardware';
       if (!ORDER_KINDS.includes(body.kind)) bad('kind must be materials, hardware or doors');
       if (missing && typeof body.note !== 'string') bad('note is required');
       const columns = missing ? { ...cleanChanges('order', { shortNote: body.note }), short_arrived_on: null } : action === 'order-save' ? cleanChanges('order', body.changes) : null;
-      if (!columns) cleanBool(body.done, 'done');
+      if (!columns && !count && !undo) cleanBool(body.done, 'done');
       if ([columns?.arrived_on, columns?.short_arrived_on, columns?.ordered_on].some((d) => d && d > today)) bad('That day has not come yet');
       const row = await jobRow(body.rowId, { gone: action === 'order-save' });
       if (!row) return res.status(404).json({ error: 'Job not found' });
@@ -928,26 +992,53 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
         doorsArrive: { on: row.doors_arrive_on, text: row.doors_arrive_text }, hardware: [],
       };
       if (body.kind === 'hardware') {
-        const extra = must(await from('job_invoices').select('invoice_number').eq('job_ref', row.job_ref).is('removed_at', null));
+        const extra = must(await from('job_invoices').select('*').eq('job_ref', row.job_ref).is('removed_at', null));
         const numbers = row.origin === 'portal' ? jobNumbers({ jobRef: row.job_ref, isTemp: row.ref_is_temp, name: row.job_name }) : [];
-        const refs = [...new Set([row.job_ref, ...[...extra.map((r) => r.invoice_number), ...numbers].map((n) => `#${n}`)])];
+        const all = [...new Set([row.job_ref, ...[...extra.map((r) => r.invoice_number), ...numbers].map((n) => `#${n}`)])];
+        // A number that is a listed job of its own keeps its orders, as in the list (invoiceAliases).
+        const others = all.length > 1 ? must(await from('production_jobs').select('*').in('job_ref', all.slice(1)).is('removed_at', null)) : [];
+        const theirs = new Set(withoutDoubles([row, ...others], extra).filter((j) => j.source_row_id !== row.source_row_id).map((j) => j.job_ref));
+        const refs = all.filter((r) => r === row.job_ref || !theirs.has(r));
         const [sheet, photos] = await Promise.all([
-          from('hardware_orders').select('ordered_on, received_on, received_text, status').in('job_ref', refs).is('removed_at', null),
-          from('order_captures').select('created_at, saved_at').in('job_ref', refs).eq('status', 'saved').is('removed_at', null),
+          from('hardware_orders').select('source_row_id, ordered_on, received_on, received_text, status').in('job_ref', refs).is('removed_at', null),
+          from('order_captures').select('id, created_at, saved_at').in('job_ref', refs).eq('status', 'saved').is('removed_at', null),
         ]);
-        job.hardware = [...must(sheet).map((o) => ({ orderedOn: o.ordered_on, receivedOn: o.received_on, receivedText: o.received_text, status: o.status })),
-          ...must(photos).map((c) => ({ captured: { at: c.saved_at ?? c.created_at } }))];
+        job.hardware = [...must(sheet).map((o) => ({ id: o.source_row_id, orderedOn: o.ordered_on, receivedOn: o.received_on, receivedText: o.received_text, status: o.status })),
+          ...must(photos).map((c) => ({ id: c.id, captured: { at: c.saved_at ?? c.created_at } }))];
+        if (count) {
+          const rows = job.hardware.length ? must(await from('hardware_parts').select('*').in('order_source_row_id', job.hardware.map((o) => o.id)).is('removed_at', null)) : [];
+          for (const o of job.hardware) o.parts = rows.filter((p) => p.order_source_row_id === o.id).map((p) => ({ id: p.id, name: p.part_name, qty: p.qty }));
+          job.canCount = true;
+        }
       }
       const saved = must(await from('job_orders').select('*').eq('job_row_id', body.rowId).eq('kind', body.kind).maybeSingle());
       const line = orderLine(body.kind, saved, job);
       const before = saved ?? seedOrder(line, today);
       if (action !== 'order-save' && before.not_needed) return res.status(409).json({ error: 'This job needs none' });
-      const change = columns ?? arrivedChange(before, body.done, today, body.keep === true);
+      let recount = null;
+      if (undo) {
+        if (before.counted?.undone === body.undo) return res.status(200).json({ order: line }); // done before, and the answer was lost
+        recount = uncounted(before, body.undo);
+        if (!recount) return res.status(409).json({ error: 'This was changed. Look again.' });
+      } else if (count) {
+        if (before.counted?.id === body.id) return res.status(200).json({ order: line });
+        const are = new Map(hardwareParts(job, line).map((p) => [p.id, p]));
+        // Another list than the one on the screen, or counted on another screen meanwhile.
+        if (count.length !== are.size || count.some((c) => are.get(c.id)?.came !== c.was)) return res.status(409).json({ error: 'The parts list was changed. Look again.' });
+        recount = countedChange(before, body.id, count.map((c) => ({ ...are.get(c.id), to: Math.min(c.came, are.get(c.id).need) })), now, today);
+      }
+      const change = columns ?? recount ?? arrivedChange(before, body.done, today, body.keep === true);
       // Something else is missing now, so what came in before does not answer it.
       if (columns?.short_note !== undefined && columns.short_note !== (before.short_note ?? null) && columns.short_arrived_on === undefined) change.short_arrived_on = null;
       const same = missing && (before.short_note ?? null) === columns.short_note && !before.short_arrived_on; // saved before, and the answer was lost
       if (!change || same) return res.status(200).json({ order: line });
       if (action !== 'order-save' && body.seen !== undefined && body.seen !== orderSeen(line)) return res.status(409).json({ error: 'This was changed. Look again.' });
+      // Another shortage than the one that was counted, none any more, or the count's own words changed: the office's words count now.
+      if (action === 'order-save' && before.counted && columns.short_note !== undefined && (!columns.short_note || !before.short_note || before.short_arrived_on
+        || (before.counted.note && ownNote({ shortNote: columns.short_note, counted: before.counted }) === columns.short_note))) change.counted = null;
+      // Every number in the change log, as "8/10 hinge".
+      if (count) await log(body.rowId, 'hardware.', null, { counted: count.map((c) => { const p = recount.counted.parts.find((x) => x.id === c.id); return `${p.came}/${job.hardware.flatMap((o) => o.parts).find((x) => x.id === c.id).qty ?? 1} ${p.name}`; }).join(', ') });
+      if (undo) await log(body.rowId, 'hardware.', null, { counted: 'undone' });
       const after = { ...before, ...change };
       if (!after.short_note) after.short_arrived_on = null;
       const keys = ['ordered_on', 'due_on', 'arrived_on', 'short_note', 'short_arrived_on', 'not_needed'];

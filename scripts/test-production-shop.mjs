@@ -229,6 +229,7 @@ check('the shop sign-in reaches the job list and the ticks, and nothing else', (
   assert.equal(call('POST', `${s}?resource=production&action=order-arrived`), true);
   assert.equal(call('POST', `${s}?resource=production&action=item-tick`), true);
   assert.equal(call('POST', `${s}?resource=production&action=order-short`), true);
+  assert.equal(call('POST', `${s}?resource=production&action=order-count`), true);
   for (const a of ['ready', 'job-start', 'job-details', 'order-save', 'visit-save', 'item-save', 'punch-import']) for (const m of ['GET', 'POST']) assert.equal(call(m, `${s}?resource=production&action=${a}`), false, `${m} ${a}`);
   for (const a of ['order-arrived', 'item-tick']) assert.equal(call('GET', `${s}?resource=production&action=${a}`), false);
   for (const [m, u] of [['GET', s], ['PUT', s], ['GET', `${s}?resource=production&action=jobs`], ['POST', `${s}?resource=production&action=part-save`],

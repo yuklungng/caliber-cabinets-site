@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { STATIONS, WOOD, WOODS, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, openPunch, orderLines, orderSeen, orderState, readShort, readyTarget, stationCounts, stuckDays, trafficJam, writeShort } from './shopStages.js';
+import { STATIONS, WOOD, WOODS, byInstallDate, dueInfo, hardwareParts, hardwareReceived, ownNote, jobNeeds, jobStations, justFinished, openPunch, orderLines, orderSeen, orderState, readShort, readyTarget, stationCounts, stuckDays, trafficJam, writeShort } from './shopStages.js';
 import { FactIcon, SignalIcon, StationIcon, StepIcon } from './shopIcons.jsx';
 import { nameParts, placesOf, visitsClosedBy } from './jobRules.js';
+import { newId } from './usePortalJobs.js';
 import './shopTouch.css';
 
 // The shop touchscreen: a board of the six stations with a card per job, and one job's steps as big pictures.
@@ -145,11 +146,11 @@ function Fact({ icon, label, arrives, children }) {
 
 // Materials, hardware and doors: what came in. The whole row is the button.
 const ORDERS = { materials: ['materials', 'Materials'], hardware: ['hardware', 'Hardware'], doors: ['door', 'Doors, drawers'] };
-function OrderRow({ line, today, busy, just, onTap }) {
+function OrderRow({ line, today, busy, just, lacking = '', onTap }) {
   const state = orderState(line, today);
   const [icon, label] = ORDERS[line.kind];
   const on = line.dueOn ? `${fmt(line.dueOn, DAY)} ${fmt(line.dueOn, DATE)}` : line.dueText ?? 'Ordered';
-  const words = { none: 'None on this job', here: 'Here', short: `Missing: ${line.shortNote}`, late: `Late: ${on}`, coming: on, unordered: 'Not ordered' }[state];
+  const words = { none: 'None on this job', here: 'Here', short: lacking || `Missing: ${line.shortNote}`, late: `Late: ${on}`, coming: on, unordered: 'Not ordered' }[state];
   return (
     <button type="button" className={`st-order ${state}${busy ? ' busy' : ''}${just ? ' just' : ''}`} aria-pressed={state === 'here'} disabled={state === 'none'} onClick={() => onTap(line, state)}>
       <span className="st-fact-pic"><FactIcon name={icon} size={56} /></span>
@@ -185,13 +186,13 @@ function ToPunch({ left, visit, open, onOpen }) {
   );
 }
 
-function JobScreen({ job, today, onBack, onStep, onHere, onShort, onItem, notSaved }) {
+function JobScreen({ job, today, onBack, onStep, onHere, onShort, onCount, onItem, notSaved }) {
   const { stations, current } = jobStations(job);
   const [picked, setPicked] = useState(null); // a station looked at by hand; otherwise the one the job is at
   const [held, setHeld] = useState(null); // the station of the step just saved, kept in view for a moment so its tick is seen
   const [busy, setBusy] = useState(null);
   const [last, setLast] = useState(null); // what was just finished, for Undo: { name, label, station, icon, undo }
-  const [asking, setAsking] = useState(null); // a question in the middle of the screen: { kind: 'undo' | 'load' | 'visit' | 'finish' | 'wood', name, label, icon, undo }
+  const [asking, setAsking] = useState(null); // a question in the middle of the screen: { kind: 'undo' | 'load' | 'visit' | 'finish' | 'wood' | 'count', name, label, icon, undo }
   const latest = useRef(job); // an Undo is tapped after the job has changed
   useEffect(() => { latest.current = job; }, [job]);
   const [hint, setHint] = useState(null); // why a tap did nothing: the step to do (or undo) first
@@ -238,6 +239,17 @@ function JobScreen({ job, today, onBack, onStep, onHere, onShort, onItem, notSav
     run({ name: 'short', label, station: station.key, icon: <span className="st-ask-pic"><FactIcon name="materials" size={150} /></span>, go: (on) => { const now = on ? note : old; return onShort(latest.current, now, now ? 'Some missing' : 'Nothing missing', on ? seen : undefined); } }, true);
   }
 
+  // How many of each hardware part came in. Undo sends the counts as they were.
+  const askCount = () => { const line = latest.current.orders.find((o) => o.kind === 'hardware'); setAsking({ kind: 'count', parts: hardwareParts(latest.current, line), line, note: orderState(line, today) === 'short' ? ownNote(line) : '' }); };
+  function saveCount(counts, { parts, line }) {
+    const all = parts.every((p) => counts[p.id] >= p.need);
+    const none = parts.every((p) => !counts[p.id]);
+    const label = all ? 'Hardware' : none ? 'Hardware not here' : 'Hardware, some missing';
+    const id = newId();
+    const to = parts.map((p) => ({ id: p.id, came: counts[p.id], was: p.came }));
+    run({ name: 'hardware', label, station: station.key, icon: <span className="st-ask-pic"><FactIcon name="hardware" size={150} /></span>, go: (on) => onCount(latest.current, on ? { id, parts: to, seen: orderSeen(line) } : { undo: id }, label) }, true);
+  }
+
   const point = (h) => { setLast(null); setHint(h); later('hint', HINT_MS, () => setHint(null)); };
 
   function tapOrder(line, state) {
@@ -245,8 +257,10 @@ function JobScreen({ job, today, onBack, onStep, onHere, onShort, onItem, notSav
     const [pic, label] = ORDERS[line.kind];
     const wood = line.kind === 'materials';
     const held = wood && state === 'here' && stations[0].steps.find((s) => s.name === WOOD)?.undoFirst;
-    const it = { name: line.kind, label, station: station.key, icon: <span className="st-ask-pic"><FactIcon name={pic} size={150} /></span>, go: (on) => (wood && !on && state !== 'short' ? undoWood() : onHere(latest.current, line.kind, on, label, state === 'short' && line.here)) };
-    if (state === 'here') setAsking({ kind: 'undo', name: line.kind, label, icon: it.icon, question: 'Here?', no: 'Not here', yes: 'Here', undo: held ? null : () => run(it, false), some: wood });
+    const parts = line.kind === 'hardware' ? hardwareParts(job, line) : [];
+    const it = { name: line.kind, label, station: station.key, icon: <span className="st-ask-pic"><FactIcon name={pic} size={150} /></span>, go: (on) => (wood && !on && state !== 'short' ? undoWood() : !on && parts.length ? onCount(latest.current, { id: newId(), parts: hardwareParts(latest.current).map((p) => ({ id: p.id, came: 0, was: p.came })), seen: orderSeen(line) }, label) : onHere(latest.current, line.kind, on, label, state === 'short' && line.here)) };
+    if (parts.length && state !== 'here') { askCount(); return; }
+    if (state === 'here') setAsking({ kind: 'undo', name: line.kind, label, icon: it.icon, question: 'Here?', no: 'Not here', yes: 'Here', undo: held ? null : () => run(it, false), some: wood ? askWood : parts.length ? askCount : null });
     else run(it, true);
   }
 
@@ -293,6 +307,11 @@ function JobScreen({ job, today, onBack, onStep, onHere, onShort, onItem, notSav
   const orOne = (list, one) => (list.length ? list : [one].filter(Boolean));
   const date = (d) => (d?.on ? `${fmt(d.on, DAY)} ${fmt(d.on, DATE)}` : d?.text);
   const hardware = job.hardware ?? [];
+  const hw = job.orders?.find((o) => o.kind === 'hardware');
+  const counts = new Map(hw?.here && hw.counted?.note && orderState(hw, today) === 'short' ? hardwareParts(job, hw).map((p) => [p.id, p]) : []);
+  const lost = [...counts.values()].reduce((sum, p) => sum + p.need - p.came, 0);
+  // Counted in the shop: how many are missing, as the list below says which, and anything the office wrote.
+  const lacking = lost ? [`${lost} missing`, ownNote(hw)].filter(Boolean).join('. ') : '';
   const nextStep = station.steps.find((s) => !s.done && !s.locked)?.name; // the one drawn biggest
 
   return (
@@ -336,7 +355,7 @@ function JobScreen({ job, today, onBack, onStep, onHere, onShort, onItem, notSav
         </div>
         <aside className="st-facts">
           {!installed && (left > 0 || job.visit) && <ToPunch left={left} visit={job.visit} open={station.key === 'out'} onOpen={() => setPicked('out')} />}
-          {!installed && orders?.map((o) => <OrderRow key={o.kind} line={o} today={today} busy={busy === o.kind} just={last?.name === o.kind} onTap={tapOrder} />)}
+          {!installed && orders?.map((o) => <OrderRow lacking={o.kind === 'hardware' ? lacking : ''} key={o.kind} line={o} today={today} busy={busy === o.kind} just={last?.name === o.kind} onTap={tapOrder} />)}
           {placesOf(job).map((v, i) => <Fact key={v} icon="pin" label={i && v === job.visit?.address ? 'Address, punch list' : 'Address'}>{v}</Fact>)}
           {orOne(distinct('contact'), job.contact).map((v) => <Fact key={v} icon="phone" label="Contact">{v}</Fact>)}
           {job.paintColor && <Fact icon="paint" label="Paint / stain">{job.paintColor}</Fact>}
@@ -352,7 +371,12 @@ function JobScreen({ job, today, onBack, onStep, onHere, onShort, onItem, notSav
                   {!orders && (hardwareReceived(o)
                     ? <p className="st-in"><FactIcon name="check" size={32} color="currentColor" /> Here</p>
                     : <p className="st-coming"><FactIcon name="truck" size={32} color="currentColor" /> Coming</p>)}
-                  {o.parts.map((p, k) => <p key={p.id ?? k}><b>{p.qty ?? '–'}</b>{p.name}</p>)}
+                  {o.parts.map((p, k) => {
+                    const c = counts.get(p.id);
+                    return c && c.came < c.need
+                      ? <p key={p.id} className="st-miss"><b><SignalIcon level="late" size={30} /> {c.qty > 0 ? `${c.came} of ${c.need}` : 'Missing'}</b><span>{p.name}</span></p>
+                      : <p key={p.id ?? k}><b>{p.qty ?? '–'}</b>{p.name}</p>;
+                  })}
                   {o.notes && <p className="st-note">{o.notes}</p>}
                 </div>
               ))}
@@ -375,9 +399,10 @@ function JobScreen({ job, today, onBack, onStep, onHere, onShort, onItem, notSav
         <Ask title={asking.label} question={asking.question ?? 'Done?'} picture={asking.icon} onClose={() => setAsking(null)}>
           {asking.undo && <button type="button" className="yes" onClick={asking.undo}><FactIcon name="undo" size={48} color="currentColor" /> {asking.no ?? 'Not done'}</button>}
           <button type="button" onClick={() => setAsking(null)}><FactIcon name="check" size={48} color="currentColor" /> {asking.yes ?? 'Done'}</button>
-          {asking.some && <button type="button" className="some" onClick={askWood}><SignalIcon level="late" size={48} /> Some missing</button>}
+          {asking.some && <button type="button" className="some" onClick={asking.some}><SignalIcon level="late" size={48} /> Some missing</button>}
         </Ask>
       )}
+      {asking?.kind === 'count' && <PartCount parts={asking.parts} note={asking.note} onSave={(counts) => saveCount(counts, asking)} onClose={() => setAsking(null)} />}
       {asking?.kind === 'wood' && <WoodShort note={asking.note} onSave={(note) => saveShort(note, asking)} onClose={() => setAsking(null)} />}
       {asking?.kind === 'visit' && (
         <Ask title={asking.label} question="Last one. All done at the house?" picture={asking.icon} onClose={() => setAsking(null)}>
@@ -463,6 +488,48 @@ function WoodShort({ note, onSave, onClose }) {
   );
 }
 
+// The hardware that came in, one line each. A tap on a line is all of it; minus and plus are for a few missing. With nothing
+// counted yet the one button at the bottom says that everything is here, so a full delivery is one tap.
+function PartCount({ parts, note, onSave, onClose }) {
+  const [n, set] = useState(() => Object.fromEntries(parts.map((p) => [p.id, p.came])));
+  const [touched, setTouched] = useState(false);
+  const tapped = useRef({}); // a double tap on a line counts once
+  const tapLine = (p) => { if (tapped.current.id === p.id && Date.now() - tapped.current.at < QUIET_MS) return; tapped.current = { id: p.id, at: Date.now() }; put(p, (v) => (v >= p.need ? 0 : p.need)); };
+  const opened = useRef(Infinity); // as in WoodShort
+  useEffect(() => { opened.current = Date.now(); }, []);
+  const put = (p, v) => { if (Date.now() - opened.current < QUIET_MS) return; setTouched(true); set((s) => ({ ...s, [p.id]: Math.min(p.need, Math.max(0, v(s[p.id]))) })); };
+  const full = parts.every((p) => n[p.id] >= p.need);
+  const none = parts.every((p) => !n[p.id]);
+  const wasNone = parts.every((p) => !p.came);
+  const all = full || (none && wasNone && !touched);
+  const lacking = parts.reduce((sum, p) => sum + p.need - n[p.id], 0);
+  return (
+    <Over className="st-load st-count" label="What hardware is here?" onClose={onClose}>
+      <h2><FactIcon name="hardware" size={80} /> What is here?</h2>
+      {note && <p className="st-count-note"><SignalIcon level="late" size={44} /> {note}</p>}
+      <div className="st-count-list">
+        {parts.map((p) => {
+          const c = n[p.id];
+          return (
+            <div key={p.id} className={c >= p.need ? 'full' : c ? 'some' : ''}>
+              <button type="button" className="line" aria-pressed={c >= p.need} onClick={() => tapLine(p)}><i>{c >= p.need && <FactIcon name="check" size={44} color="currentColor" />}</i><span>{p.name}</span></button>
+              {p.need > 1 && <>
+                <button type="button" className="step" aria-label={`${p.name}: one less`} disabled={!c} onClick={() => put(p, (v) => v - 1)}><FactIcon name="minus" size={44} color="currentColor" /></button>
+                <label><input type="text" inputMode="numeric" aria-label={`${p.name}: how many are here`} value={c} onFocus={(e) => e.target.select()} onChange={(e) => { const v = Number(e.target.value.replace(/\D/g, '').slice(0, 4)); put(p, () => v); }} /><small>of {p.need}</small></label>
+                <button type="button" className="step" aria-label={`${p.name}: one more`} disabled={c >= p.need} onClick={() => put(p, (v) => v + 1)}>+</button>
+              </>}
+            </div>
+          );
+        })}
+      </div>
+      <button type="button" className="back" onClick={onClose}><FactIcon name="back" size={60} color="currentColor" /> Back</button>
+      <button type="button" className={`go${all || none ? '' : ' part'}`} disabled={!all && none && wasNone} onClick={() => { if (Date.now() - opened.current >= QUIET_MS) onSave(all ? Object.fromEntries(parts.map((p) => [p.id, p.need])) : n); }}>
+        {all ? <><FactIcon name="check" size={60} color="currentColor" /> {full ? 'All here' : 'Everything came'}</> : none ? 'Nothing here' : <><SignalIcon level="late" size={60} /> Save: {lacking} missing</>}
+      </button>
+    </Over>
+  );
+}
+
 // Stays up until it is saved or put away, on the board as well: the person may have walked off thinking it was saved.
 function NotSaved({ failed, onDismiss }) {
   const at = STATIONS.find((s) => s.steps.some((d) => d.name === failed.step || d.na === failed.step))?.key;
@@ -478,10 +545,11 @@ function NotSaved({ failed, onDismiss }) {
 }
 
 /** What a job says now about the thing a failed tap was for. */
-const isSaved = (job, f) => (f.note !== undefined ? (shortOf(job) ?? '') === f.note : (f.kind ? orderState(orderLines(job).find((o) => o.kind === f.kind) ?? {}, '') === 'here'
+const isSaved = (job, f) => (f.count ? countSaved(job, f.count) : f.note !== undefined ? (shortOf(job) ?? '') === f.note : (f.kind ? orderState(orderLines(job).find((o) => o.kind === f.kind) ?? {}, '') === 'here'
   : f.item ? job.punch?.find((i) => i.id === f.item)?.done === true : job.steps[f.step] === true) === f.done);
+const countSaved = (job, { id, undo }) => { const c = job.orders?.find((o) => o.kind === 'hardware')?.counted; return undo ? c?.undone === undo : c?.id === id; };
 
-export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onHere, onShort, onItem, onRetry, failed = [], onDismiss }) {
+export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onHere, onShort, onCount, onItem, onRetry, failed = [], onDismiss }) {
   const [openId, setOpenId] = useState(null);
   const open = openId && jobs?.find((j) => j.id === openId);
   const idle = useRef(null);
@@ -512,7 +580,7 @@ export default function ShopTouch({ jobs, today, loadedAt, offline, onStep, onHe
       {offline && <button type="button" className="st-offline" onClick={onRetry}><FactIcon name="wifiOff" size={44} color="currentColor" /><span>No connection. {loadedAt ? `Last updated ${loadedAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.` : ''} Tap to try again.</span><FactIcon name="retry" size={44} color="currentColor" /></button>}
       {!jobs && !offline && <p className="st-wait">Loading…</p>}
       {jobs && (open
-        ? <JobScreen key={open.id} job={open} today={today} onBack={() => setOpenId(null)} onStep={kept(onStep)} onHere={kept(onHere)} onShort={kept(onShort)} onItem={kept(onItem)} notSaved={notSaved} />
+        ? <JobScreen key={open.id} job={open} today={today} onBack={() => setOpenId(null)} onStep={kept(onStep)} onHere={kept(onHere)} onShort={kept(onShort)} onCount={kept(onCount)} onItem={kept(onItem)} notSaved={notSaved} />
         : <><Board jobs={jobs} today={today} onOpen={setOpenId} />{notSaved && <div className="st-over-board">{notSaved}</div>}</>)}
     </div>
   );

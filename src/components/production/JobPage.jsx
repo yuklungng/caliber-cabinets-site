@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { unsavedWork } from '../../lib/unsavedWork.js';
-import { dueInfo, jobStations, orderLines, orderState, readyTarget } from './shopStages.js';
+import { dueInfo, hardwareParts, jobStations, orderLines, orderState, readyTarget } from './shopStages.js';
 import { TEST_DEAL_ID } from './testDeal.js';
 import { ORDER_LABELS, isByHand, isInstalled, missingOf, nameParts, notSavedText, openInstall, showDay, stationOf } from './jobRules.js';
 import { FactIcon, StationIcon } from './shopIcons.jsx';
@@ -122,6 +122,7 @@ function OrderLine({ job, line, ops, today }) {
   const stuck = useContext(Unsaved).unsaved.some((u) => u.key.startsWith(saveKeys.order(job.rowId, line.kind, '')) && u.key !== saveKeys.order(job.rowId, line.kind, 'notNeeded'));
   const here = line.here && !line.byTick;
   const state = orderState(line, today);
+  const parts = line.kind === 'hardware' && state === 'short' && line.here && line.counted?.note ? hardwareParts(job, line).filter((p) => p.came < p.need) : [];
   const label = ORDER_LABELS[line.kind];
   const save = (field, name) => Object.assign((v) => ops.order(job, line.kind, { [field]: v }, `${label}, ${name}`), { key: saveKeys.order(job.rowId, line.kind, field) });
   return (
@@ -139,6 +140,7 @@ function OrderLine({ job, line, ops, today }) {
           <Field type="date" label="Came in" value={line.arrivedOn} onSave={save('arrivedOn', 'came in')} today />
         </div>
       )}
+      {parts.length > 0 && <ul className="oj-note oj-lack" aria-label="Counted in the shop">{parts.map((p) => <li key={p.id}><strong>{p.qty > 0 ? `${p.came} of ${p.need} here` : 'Not here'}</strong> {p.name}</li>)}</ul>}
       {(here || line.shortNote || line.kind === 'materials') && (!line.notNeeded || stuck) && <div className="oj-row">
         <Field label="Something missing?" value={line.shortNote} onSave={save('shortNote', 'what is missing')} max={200} />
         {line.shortNote && here && <Check on={Boolean(line.shortArrivedOn)} onChange={Object.assign((v) => save('shortArrivedOn', 'the rest came in')(v ? today : null), { key: saveKeys.order(job.rowId, line.kind, 'shortArrivedOn') })}>The rest came in</Check>}

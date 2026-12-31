@@ -11,7 +11,7 @@ import { batchGetDealNames, getAllPipelineDeals } from './hubspot.js';
 import { handleVendors, isVendorAction } from './productionVendorsApi.js';
 import { handlePriceBooks, isPriceBookAction } from './productionPriceBooksApi.js';
 import { handleCapture, isCaptureAction } from './productionCapture.js';
-import { applyPortal, applyStage, goneJobs, handlePortal, isMissingTable, isPortalAction, looseVisits, orderLine, portalAliases, readPortal, shapeItem, shapeVisit, withPortalLinks, withoutDoubles } from './productionPortal.js';
+import { applyPortal, applyStage, goneJobs, handlePortal, isMissingTable, isPortalAction, looseVisits, orderLine, portalAliases, readPortal, renameCounted, shapeItem, shapeVisit, withPortalLinks, withoutDoubles } from './productionPortal.js';
 import { followPairs, movePortalData } from './productionFollow.js';
 import { NOT_ON, canWrite, tableMode } from './productionMode.js';
 import { findSheet, readSheet } from './productionSheetRead.js';
@@ -77,7 +77,7 @@ const TABLES = [
   'job_changes',
 ];
 
-export const SHOP_ACTIONS = ['shop-jobs', 'step-set', 'order-arrived', 'order-short', 'item-tick'];
+export const SHOP_ACTIONS = ['shop-jobs', 'step-set', 'order-arrived', 'order-short', 'order-count', 'item-tick'];
 
 export const isProductionModuleEnabled = () => process.env.PRODUCTION_MODULE_ENABLED === '1';
 export const isProductionSyncEnabled = () => process.env.PRODUCTION_SYNC_ENABLED === '1';
@@ -534,6 +534,14 @@ export async function handleProduction(req, res, auth) {
 
       if (body.id !== undefined && body.id !== null) {
         if (!isId(body.id)) return res.status(400).json({ error: 'id is invalid' });
+        // The counts first: when the second write fails, saving again finishes it.
+        const { data: was, error: wasErr } = await supabase.from(parts).select('part_name, order_source_row_id').eq('id', body.id).is('removed_at', null).maybeSingle();
+        if (wasErr) throw new Error(wasErr.message);
+        if (was && was.part_name !== input.name) {
+          const { data: mates, error: matesErr } = await supabase.from(parts).select('id').eq('order_source_row_id', was.order_source_row_id);
+          if (matesErr) throw new Error(matesErr.message);
+          await renameCounted(supabase.from.bind(supabase), tbl('job_orders'), { id: body.id, ids: mates.map((p) => p.id), old: was.part_name, name: input.name });
+        }
         const { data, error } = await supabase.from(parts)
           .update({ qty: input.qty, part_name: input.name, ...link, edited: true, edited_by: who, edited_at: now, updated_at: now })
           .eq('id', body.id).is('removed_at', null).select('*').maybeSingle();

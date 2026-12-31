@@ -248,6 +248,44 @@ function jobDates(job) {
   ].filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d));
 }
 
+/**
+ * The parts of a job's hardware with how many are here: [{ id, name, qty, need, came }]. need is 1 for a line without a
+ * number: it came or it did not. Empty when they cannot be counted (lines not saved yet, or db/production/017 not there).
+ * An order that is here has all of it and one that is not has none; in between, line.counted says it, when the shop counted.
+ * A line added at the top of a sheet order moves every part to the next id, so a count follows its part by name when that is clear.
+ */
+export function hardwareParts(job, line = job.orders?.find((o) => o.kind === 'hardware')) {
+  const all = (job.hardware ?? []).flatMap((o) => o.parts.map((p) => ({ p, o })));
+  if (!job.canCount || !line || line.notNeeded || !all.length || all.some(({ p }) => !p.id)) return [];
+  const own = new Map((line.counted?.parts ?? []).map((c) => [c.id, c]));
+  const exact = (p) => own.get(p.id)?.name === p.name;
+  const taken = new Set(all.filter(({ p }) => exact(p)).map(({ p }) => p.id));
+  const lost = [...own.values()].filter((c) => !taken.has(c.id));
+  const named = (p) => {
+    const mine = lost.filter((c) => c.name === p.name);
+    return mine.length === 1 && all.filter((x) => x.p.name === p.name && !taken.has(x.p.id)).length === 1 ? mine[0] : null;
+  };
+  const short = line.counted?.note && line.shortNote && !line.shortArrivedOn;
+  return all.map(({ p, o }) => {
+    const need = p.qty > 0 ? p.qty : 1;
+    const came = (exact(p) ? own.get(p.id) : named(p))?.came;
+    return { id: p.id, name: p.name, qty: p.qty, need, came: !line.here ? (hardwareReceived(o) && came !== 0 ? need : 0) : short ? Math.min(came ?? 0, need) : need };
+  });
+}
+/** What the office wrote on a line, without what the count put before it. */
+export const ownNote = ({ shortNote, counted }) => {
+  const [note, said] = [shortNote ?? '', counted?.note];
+  return said && (note === said || note.startsWith(`${said}; `)) ? note.slice(said.length + 2) : note;
+};
+/** What is missing, for the order line: "2 Sample hinge, Sample shelf". A long list ends in "and 3 more". */
+export function missingParts(parts, max = 120) {
+  const list = parts.filter((p) => p.came < p.need).map((p) => `${p.qty > 0 ? `${p.need - p.came} ` : ''}${p.name.replace(/\s+/g, ' ').trim()}`);
+  let n = list.length;
+  const say = () => [list.slice(0, n).join(', '), n < list.length && `${n ? 'and ' : ''}${list.length - n} ${n ? 'more' : list.length === 1 ? 'part' : 'parts'}`].filter(Boolean).join(' ');
+  while (n && say().length > max) n -= 1;
+  return say();
+}
+
 /** The job after an order line or a punch item was saved. */
 export const applyOrder = (job, line) => ({ ...job, orders: (job.orders ?? []).map((o) => (o.kind === line.kind ? line : o)) });
 export const applyItem = (job, item) => ({ ...job, punch: (job.punch ?? []).map((i) => (i.id === item.id ? { ...i, ...item } : i)) });

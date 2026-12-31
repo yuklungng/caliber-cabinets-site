@@ -11,7 +11,7 @@ export function shopMayCall(req) {
   const { resource, action } = req.query ?? {};
   if (resource === 'flags') return req.method === 'GET';
   if (resource !== 'production') return false;
-  return req.method === 'GET' ? action === 'shop-jobs' : req.method === 'POST' && ['step-set', 'order-arrived', 'order-short', 'item-tick'].includes(action);
+  return req.method === 'GET' ? action === 'shop-jobs' : req.method === 'POST' && ['step-set', 'order-arrived', 'order-short', 'order-count', 'item-tick'].includes(action);
 }
 
 /**

@@ -173,6 +173,22 @@
 .st .st-load .go { grid-column: 1 / -1; min-height: calc(120 * var(--u)); display: flex; align-items: center; justify-content: center; background: var(--good); border-color: var(--good); color: #fff; font-size: calc(40 * var(--u)); } .st .st-load .go svg { width: calc(80 * var(--u)); height: calc(80 * var(--u)); }
 .st .st-load .go:disabled { background: #e2dcd4; border-color: #978b7e; color: #4f463e; }
 
+/* How many of each hardware part are here: one row each, the list scrolls and the buttons stay. */
+.st .st-count > div { grid-template-columns: 1fr 2fr; max-height: calc(100dvh - 48 * var(--u)); grid-template-rows: auto minmax(0, 1fr) auto; } .st .st-count > div:has(.st-count-note) { grid-template-rows: auto auto minmax(0, 1fr) auto; } .st .st-count h2 { display: flex; align-items: center; justify-content: center; gap: calc(16 * var(--u)); }
+.st .st-count-note { grid-column: 1 / -1; width: 100%; display: flex; align-items: center; justify-content: center; gap: calc(12 * var(--u)); padding: calc(12 * var(--u)); border: calc(5 * var(--u)) solid var(--ink); border-radius: calc(18 * var(--u)); background: var(--alarm); font-size: calc(32 * var(--u)); font-weight: 800; overflow-wrap: anywhere; }
+.st .st-count-list { grid-column: 1 / -1; width: 100%; min-height: 0; overflow-y: auto; display: grid; grid-auto-rows: max-content; gap: calc(12 * var(--u)); align-content: start; }
+.st .st-count-list > div { display: grid; grid-template-columns: minmax(0, 1fr) calc(110 * var(--u)) calc(150 * var(--u)) calc(110 * var(--u)); align-items: stretch; border: calc(5 * var(--u)) solid #978b7e; border-radius: calc(22 * var(--u)); overflow: hidden; background: #fff; }
+.st .st-count-list > div.full { border-color: var(--good); background: #dbe7ff; color: #1e3a8a; } .st .st-count-list > div.some { border-color: var(--ink); background: var(--alarm); }
+.st .st-count .st-count-list button { min-height: calc(104 * var(--u)); border: 0; border-radius: 0; background: none; color: inherit; display: flex; align-items: center; justify-content: center; font-size: calc(60 * var(--u)); padding: 0; }
+.st .st-count .st-count-list .line { justify-content: flex-start; gap: calc(18 * var(--u)); padding: calc(12 * var(--u)) calc(18 * var(--u)); font-size: calc(32 * var(--u)); text-align: left; } .st .st-count-list .line:last-child { grid-column: 1 / -1; }
+.st .st-count-list .line span { min-width: 0; overflow-wrap: anywhere; } .st .st-count-list .line i { flex-shrink: 0; width: calc(68 * var(--u)); height: calc(68 * var(--u)); display: grid; place-items: center; border: calc(5 * var(--u)) solid var(--ink); border-radius: calc(14 * var(--u)); background: #fff; }
+.st .st-count-list .full .line i { background: var(--good); border-color: var(--good); color: #fff; } .st .st-count .st-count-list button svg { width: calc(48 * var(--u)); height: calc(48 * var(--u)); }
+.st .st-count .st-count-list .step { line-height: 1; border-left: calc(3 * var(--u)) solid rgba(51, 36, 26, .25); } .st .st-count .st-count-list label + .step { border-left: 0; border-right: 0; } .st .st-count-list .step:disabled { opacity: .3; }
+.st .st-count-list label { display: grid; align-content: center; justify-items: center; } .st .st-count-list input { width: 100%; border: 0; background: none; color: inherit; text-align: center; font: inherit; font-size: calc(46 * var(--u)); font-weight: 800; line-height: 1; padding: 0; } .st .st-count-list small { font-size: calc(26 * var(--u)); font-weight: 700; }
+.st .st-count .back { display: flex; align-items: center; justify-content: center; } .st .st-count :is(.back, .go) svg { width: calc(60 * var(--u)); height: calc(60 * var(--u)); } .st .st-count .go { grid-column: auto; }
+.st .st-count .go.part { background: var(--alarm); border-color: var(--ink); color: var(--ink); }
+.st .st-hardware p.st-miss b { flex-shrink: 0; display: flex; align-items: center; gap: calc(6 * var(--u)); white-space: nowrap; } .st .st-hardware p.st-miss b svg { width: calc(30 * var(--u)); height: calc(30 * var(--u)); }
+
 /* What came in: one row each, the whole row is the button. */
 .st .st-order { position: relative; flex-shrink: 0; width: 100%; min-height: calc(118 * var(--u)); display: flex; align-items: center; gap: calc(14 * var(--u)); margin: calc(6 * var(--u)) 0; padding: calc(8 * var(--u)) calc(10 * var(--u)); border: calc(5 * var(--u)) solid #978b7e; border-radius: calc(22 * var(--u)); background: #fff; color: var(--ink); text-align: left; }
 .st .st-order:active { transform: scale(.98); } .st .st-order.just { animation: st-press .45s ease-out; }
@@ -234,6 +250,7 @@
   .st :is(.st-bar, .st-hint) { position: fixed; left: calc(20 * var(--u)); right: calc(20 * var(--u)); bottom: calc(20 * var(--u)); }
 }
 @media (max-width: 640px) {
+  .st .st-count-list > div { grid-template-columns: 1fr 1fr 1fr; } .st .st-count-list .line { grid-column: 1 / -1; } .st .st-count > div { grid-template-columns: 2fr 3fr; }
   .st .st-col { flex-direction: column; min-height: 0; } .st .st-empty { width: auto; height: auto; padding: calc(8 * var(--u)) calc(40 * var(--u)); border-radius: calc(40 * var(--u)); } .st .st-empty .shop-pic { display: none; }
   .st .st-col > header, .st .st-col:first-child > header, .st .st-col:last-child > header { width: 100%; margin: 0; padding: calc(10 * var(--u)) calc(16 * var(--u)) calc(26 * var(--u)); clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--p)), 50% 100%, 0 calc(100% - var(--p))); grid-template-columns: auto 1fr auto; align-items: center; justify-items: start; } .st .st-col > header span { align-self: center; }
   .st .st-cards, .st .st-col.wide .st-cards { grid-template-columns: 1fr; border-radius: 0 0 calc(22 * var(--u)) calc(22 * var(--u)); }

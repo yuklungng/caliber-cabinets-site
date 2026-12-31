@@ -2,8 +2,7 @@
 import assert from 'node:assert/strict';
 import {
   PORTAL_STEPS, applyPortal, applyStage, arrivedChange, cleanChanges, goneJobs, handlePortal, isMissingTable, looseVisits, maybeSameJobs, orderLine,
-  portalAliases, portalJobRow, punchFrom, readPortal, readyDeals, seedOrder, sheetLine, shopToday, splitContact, withPortalLinks, withoutDoubles,
-} from '../api/_lib/productionPortal.js';
+  portalAliases, portalJobRow, punchFrom, readPortal, readyDeals, seedOrder, sheetLine, shopToday, splitContact, withPortalLinks, withoutDoubles, renameCounted } from '../api/_lib/productionPortal.js';
 import { addFinanceDates, jobNumbers } from '../api/_lib/productionDates.js';
 import { orderJobsForPicker } from '../api/_lib/productionCapture.js';
 import { invoiceAliases, resolveLinks, scheduleGroups } from '../api/_lib/productionLinks.js';
@@ -13,7 +12,7 @@ import { followPairs, movePortalData, sameJobKey } from '../api/_lib/productionF
 import { buildRecords } from '../api/_lib/productionSync.js';
 import { shopMayCall } from '../api/_lib/auth.js';
 import { SHOP_ACTIONS } from '../api/_lib/production.js';
-import { WOOD, activeJobs, dueInfo, jobNeeds, jobStations, orderLines, orderSeen, orderState, stepBlocked } from '../src/components/production/shopStages.js';
+import { WOOD, activeJobs, dueInfo, hardwareParts, jobNeeds, jobStations, missingParts, orderLines, orderSeen, orderState, stepBlocked } from '../src/components/production/shopStages.js';
 import { addressOf, applyVisits, findJobs, isByHand, isInstalled, missingOf, nameParts, notSavedText, officeSections, placesOf, shortDealName, suggestJobs, visitsClosedBy, withOwnDay } from '../src/components/production/jobRules.js';
 import { createAddForm } from '../src/components/production/addJobForm.js';
 import { createQueue, dropVisit, placeItem, placeTick, placeVisit, typedDay, waitingValue, whoseChange } from '../src/components/production/saveQueue.js';
@@ -52,7 +51,7 @@ function database(tables) {
         out = [q.rows].flat().flatMap((r) => {
           const old = t.find((x) => keys.every((k) => x[k] === r[k]));
           if (old) return q.opt.ignoreDuplicates ? [] : Object.assign(old, r); // as the real one: nothing comes back for a row left alone
-          const made = { removed_at: null, done: false, ...r }; t.push(made); return made;
+          const made = { ...(name === 'dev_job_orders' ? { id: t.length + 1 } : {}), removed_at: null, done: false, ...r }; t.push(made); return made;
         });
       } else if (q.op === 'delete') { out = hit(); tables[name] = t.filter((r) => !out.includes(r)); } else if (q.op === 'update') { out = hit(); out.forEach((r) => Object.assign(r, q.rows)); } else out = hit();
       return { data: q.one ? structuredClone(out[0] ?? null) : structuredClone(out), error: null };
@@ -410,9 +409,9 @@ await check('last tick: both screens show it at once', () => {
 });
 
 await check('the shop sign-in may say "here" and tick punch items, and nothing else of this', () => {
-  assert.deepEqual(SHOP_ACTIONS, ['shop-jobs', 'step-set', 'order-arrived', 'order-short', 'item-tick']);
+  assert.deepEqual(SHOP_ACTIONS, ['shop-jobs', 'step-set', 'order-arrived', 'order-short', 'order-count', 'item-tick']);
   const may = (method, action) => shopMayCall({ method, url: '/api/admin-settings?x', query: { resource: 'production', action } });
-  for (const a of ['order-arrived', 'order-short', 'item-tick']) { assert.equal(may('POST', a), true); assert.equal(may('GET', a), false); }
+  for (const a of ['order-arrived', 'order-short', 'order-count', 'item-tick']) { assert.equal(may('POST', a), true); assert.equal(may('GET', a), false); }
   for (const a of ['ready', 'job-start', 'job-details', 'order-save', 'visit-save', 'item-save', 'punch-import']) for (const m of ['GET', 'POST']) assert.equal(may(m, a), false, a);
 });
 
@@ -865,6 +864,148 @@ await check('missing wood: Undo keeps what came before, a new note is open again
   const cut = { ...row(1).steps, 'Paperwork In Shop': true, 'Body Cut': true, 'Edge banded': true, CNC: true };
   const j = listOf([row(1, { steps: cut })], { ...EMPTY, orders: [{ job_row_id: uid(1), kind: 'materials', short_note: '4 sheets Walnut' }] })[0];
   assert.ok(missingOf(j, TODAY).some((m) => m.key === 'materials'), 'also after Cut');
+});
+
+// A job with a hardware order of three lines: 10 slides, 24 hinges and a shelf without a number.
+const HW = uid(900);
+const partRow = (n, qty, part_name, over) => ({ id: uid(901 + n), order_source_row_id: HW, job_ref: '#1', line_no: n + 1, qty, part_name, source: 'sheet', edited: false, removed_at: null, ...over });
+const withParts = (more = {}) => fresh({
+  dev_production_jobs: [row(1, { steps: { ...row(1).steps, 'Paperwork In Shop': true, 'Body Cut': true } })], dev_hardware_orders: [{ source_row_id: HW, job_ref: '#1', order_text: 'x', ordered_on: '2025-12-20' }],
+  dev_hardware_parts: [partRow(0, 10, 'slide'), partRow(1, 24, 'hinge'), partRow(2, null, 'shelf')], ...more,
+});
+const partJob = async (db, n = 1) => listOf(db.tables.dev_production_jobs, await readPortal(db, (t) => `dev_${t}`), { hardware: db.tables.dev_hardware_orders, parts: db.tables.dev_hardware_parts }).find((j) => j.rowId === uid(n));
+const cameOf = async (db, n) => hardwareParts(await partJob(db, n)).map((p) => p.came);
+const hwLine = async (db, n) => (await partJob(db, n)).orders.find((o) => o.kind === 'hardware');
+let countId = 5000;
+const count = async (db, to, { was, seen, id = uid(countId += 1), n = 1 } = {}) => {
+  const parts = hardwareParts(await partJob(db, n)).map((p, i) => ({ id: p.id, came: to[i], was: was?.[i] ?? p.came }));
+  return { ...(await call(db, 'order-count', { rowId: uid(n), id, parts, seen })), id };
+};
+const uncount = (db, id, n = 1) => call(db, 'order-count', { rowId: uid(n), undo: id });
+const shown = ({ counted, ...line }) => ({ ...line, note: counted?.note ?? null }); // without what Undo leaves behind
+
+await check('counting hardware: some missing, the rest, all, and none', async () => {
+  const db = withParts();
+  assert.deepEqual(await cameOf(db), [0, 0, 0]);
+  const a = await count(db, [8, 24, 0], { seen: 'not here' });
+  assert.equal(a.code, 200); assert.equal(orderState(a.body.order, TODAY), 'short'); assert.equal(a.body.order.shortNote, '2 slide, shelf'); assert.equal(a.body.order.counted.before, undefined);
+  assert.deepEqual(await cameOf(db), [8, 24, 0]); assert.equal(jobNeeds(await partJob(db), TODAY).find((n) => n.kind === 'hardware').state, 'short');
+  const logged = db.tables.dev_job_changes.length;
+  assert.equal(db.tables.dev_job_changes.find((c) => c.field === 'hardware.counted').new_value, '8/10 slide, 24/24 hinge, 0/1 shelf');
+  assert.equal((await count(db, [8, 24, 0], { was: [0, 0, 0], seen: 'not here', id: a.id })).code, 200, 'a repeat after a lost answer');
+  assert.equal(db.tables.dev_job_changes.length, logged);
+  assert.equal((await count(db, [10, 0, 0], { was: [0, 0, 0] })).code, 409, 'counted on another screen meanwhile');
+  assert.equal((await count(db, [9, 24, 1])).body.order.shortNote, '1 slide');
+  assert.equal(orderState((await count(db, [99, 24, 1])).body.order, TODAY), 'here'); assert.deepEqual(await cameOf(db), [10, 24, 1], 'more than ordered is all of it');
+  const none = (await count(db, [0, 0, 0])).body.order;
+  assert.deepEqual([none.here, none.shortNote, orderState(none, TODAY)], [false, null, 'coming']);
+});
+
+await check('counting hardware keeps what the office wrote, and a later shortage starts clean', async () => {
+  const db = withParts();
+  db.tables.dev_hardware_parts[0].part_name = 'slide  21in'; // two spaces, as the photo reader leaves them
+  const office = (changes) => call(db, 'order-save', { rowId: uid(1), kind: 'hardware', changes });
+  await count(db, [8, 24, 1]);
+  await office({ shortNote: '2 slide 21in; hinge box is wet' });
+  assert.equal((await count(db, [9, 24, 1])).body.order.shortNote, '1 slide 21in; hinge box is wet');
+  await office({ shortNote: '1 slide 21in' }); assert.equal((await count(db, [9, 24, 1])).body.order.shortNote, '1 slide 21in', 'not said twice');
+  await office({ shortNote: 'Only one slide now' }); assert.equal((await hwLine(db)).counted, undefined);
+  assert.equal((await count(db, [9, 24, 1])).body.order.shortNote, '1 slide 21in; Only one slide now'); await office({ shortNote: '1 slide 21in; hinge box is wet' });
+  await count(db, [10, 24, 1]);
+  assert.equal((await count(db, [9, 24, 1])).body.order.shortNote, '1 slide 21in; hinge box is wet', 'a wrong tap put right the same day');
+  assert.equal((await office({ shortArrivedOn: db.tables.dev_job_orders[0].arrived_on })).code, 200);
+  await office({ shortNote: 'One shelf is broken' });
+  assert.equal((await hwLine(db)).counted, undefined); assert.deepEqual(await cameOf(db), [10, 24, 1]);
+  assert.equal((await count(db, [9, 24, 1])).body.order.shortNote, '1 slide 21in; One shelf is broken');
+});
+
+await check('counting hardware: a changed list is refused, and bad requests too', async () => {
+  const db = withParts();
+  const old = hardwareParts(await partJob(db)).map((p) => ({ id: p.id, came: p.need, was: 0 }));
+  db.tables.dev_hardware_parts.push(partRow(3, 2, 'pull'));
+  const send = (over) => call(db, 'order-count', { rowId: uid(1), id: uid(77), parts: old, ...over });
+  assert.equal((await send()).code, 409, 'a line was added meanwhile'); assert.equal(db.tables.dev_job_orders.length, 0);
+  assert.equal((await send({ id: 'x' })).code, 400); assert.equal((await uncount(db, 5)).code, 400);
+  for (const parts of [undefined, [], [{ id: uid(901), came: -1, was: 0 }], [{ id: uid(901), came: 1.5, was: 0 }], [{ id: 'x', came: 1, was: 0 }], [{ id: uid(901), came: 1 }], [1, 2].map(() => ({ id: uid(901), came: 1, was: 0 }))]) {
+    assert.equal((await send({ parts })).code, 400, JSON.stringify(parts));
+  }
+});
+
+await check('counting hardware: Undo brings the line back as it was, whatever that was', async () => {
+  const office = (db, changes) => call(db, 'order-save', { rowId: uid(1), kind: 'hardware', changes });
+  const roundTrip = async (db, to) => {
+    const [line, old] = [shown(await hwLine(db)), await cameOf(db)];
+    const c = await count(db, to); assert.equal(c.code, 200);
+    for (const again of [false, true]) {
+      assert.equal((await uncount(db, c.id)).code, 200, again ? 'a repeat after a lost answer' : ''); assert.deepEqual([shown(await hwLine(db)), await cameOf(db)], [line, old]);
+    }
+  };
+  for (const to of [[9, 24, 1], [10, 24, 1], [0, 0, 1]]) await roundTrip(withParts(), to);
+  const db = withParts();
+  await roundTrip(db, [9, 24, 1]); await count(db, [8, 24, 0]); await roundTrip(db, [9, 24, 1]); await roundTrip(db, [10, 24, 1]); await roundTrip(db, [0, 0, 0]);
+  await count(db, [10, 24, 1]); await roundTrip(db, [9, 24, 1]); await roundTrip(db, [0, 0, 0]);
+  const day = db.tables.dev_job_orders[0].arrived_on;
+  await office(db, { shortNote: 'One shelf is broken' }); await roundTrip(db, [9, 24, 1]); await roundTrip(db, [0, 0, 0]); await roundTrip(db, [10, 24, 1]);
+  for (const d of ['2026-01-05', day]) { db.tables.dev_job_orders[0].short_arrived_on = d; await roundTrip(db, [9, 24, 1]); }
+  const c = await count(db, [9, 24, 1]); await new Promise((ok) => setTimeout(ok, 5)); await office(db, { shortNote: 'Something else' });
+  assert.equal((await uncount(db, c.id)).code, 409, 'someone changed the line meanwhile'); assert.equal((await hwLine(db)).shortNote, 'Something else');
+  const a = await count(db, [8, 24, 1]); await count(db, [7, 24, 1]);
+  assert.equal((await uncount(db, a.id)).code, 409, 'counted again on another screen');
+});
+
+await check('counting hardware: an order received on the sheet, also with a day that has not come', async () => {
+  const db = withParts();
+  db.tables.dev_hardware_orders.push({ source_row_id: uid(910), job_ref: '#1', order_text: 'y', ordered_on: '2025-12-19', received_on: '2025-12-28' });
+  db.tables.dev_hardware_parts.push(partRow(3, 2, 'pull', { order_source_row_id: uid(910) }));
+  const old = await cameOf(db); assert.deepEqual([...old].sort(), [0, 0, 0, 2]);
+  const at = old.indexOf(2);
+  const c = await count(db, old.map((v, i) => (i === at ? v : 1))); await uncount(db, c.id); assert.deepEqual(await cameOf(db), old);
+  await count(db, [0, 0, 0, 0]); assert.deepEqual(await cameOf(db), [0, 0, 0, 0], 'said not here');
+  const late = withParts(); late.tables.dev_hardware_orders[0].received_on = '2099-01-01';
+  const d = await count(late, [9, 24, 1]); assert.equal(d.code, 200); assert.equal((await uncount(late, d.id)).code, 200); assert.deepEqual(await cameOf(late), [10, 24, 1]);
+  const then = withParts(); await uncount(then, (await count(then, [4, 0, 0])).id); then.tables.dev_hardware_orders[0].received_text = 'received'; assert.deepEqual(await cameOf(then), [10, 24, 1], 'nothing of the count is left after Undo');
+});
+
+await check('counting hardware: a sheet read again, a better name, two jobs with one number, and an extra number', async () => {
+  const db = withParts();
+  await count(db, [8, 24, 0]);
+  // Another job has a hinge too.
+  db.tables.dev_production_jobs.push(row(3)); db.tables.dev_hardware_orders.push({ source_row_id: uid(930), job_ref: '#3', order_text: 'y' });
+  db.tables.dev_hardware_parts.push(partRow(30, 24, 'hinge', { order_source_row_id: uid(930), job_ref: '#3' })); await count(db, [20], { n: 3 });
+  const rename = (from) => renameCounted(from, 'dev_job_orders', { id: uid(902), ids: [901, 902, 903].map(uid), old: 'hinge', name: 'Hinge 110' });
+  await assert.rejects(rename((n) => { const q = db.from(n); q.update = () => ({ eq: async () => ({ data: null, error: { message: 'gone' } }) }); return q; }), 'a failure is not hidden');
+  await rename(() => ({ select: () => ({ eq: async () => ({ data: null, error: { message: 'column dev_job_orders.counted does not exist' } }) }) }));
+  await rename(db.from); db.tables.dev_hardware_parts[1].part_name = 'Hinge 110';
+  assert.deepEqual([await cameOf(db), await cameOf(db, 3)], [[8, 24, 0], [20]]);
+  db.tables.dev_hardware_parts = [partRow(0, 5, 'new pull'), partRow(1, 10, 'slide'), partRow(2, 24, 'Hinge 110'), partRow(3, null, 'shelf')]; // a line added at the top
+  assert.deepEqual(await cameOf(db), [0, 8, 24, 0]);
+  db.tables.dev_hardware_parts = [partRow(0, 10, 'drill bit'), partRow(1, 24, 'Hinge 110'), partRow(2, 1, 'x'), partRow(3, 1, 'x')];
+  assert.deepEqual(await cameOf(db), [0, 24, 0, 0], 'never on another part');
+  // Two rows of one number share the order, and each keeps its own line and count.
+  const rooms = withParts(); rooms.tables.dev_production_jobs.push(row(2, { job_ref: '#1', job_number: '1' }));
+  await count(rooms, [8, 24, 0]); assert.equal((await count(rooms, [10, 24, 1], { n: 2 })).code, 200);
+  assert.deepEqual([await cameOf(rooms), await cameOf(rooms, 2)], [[8, 24, 0], [10, 24, 1]]);
+  // #2 is an extra number of #1 and a job of its own: its order stays there.
+  const two = withParts({ dev_job_invoices: [{ job_ref: '#1', invoice_number: '1', is_primary: true }, { job_ref: '#1', invoice_number: '2' }] });
+  two.tables.dev_production_jobs.push(row(2));
+  two.tables.dev_hardware_orders.push({ source_row_id: uid(910), job_ref: '#2', order_text: 'y' }); two.tables.dev_hardware_parts.push(partRow(4, 1, 'z', { order_source_row_id: uid(910) }));
+  assert.equal((await count(two, [10, 24, 1])).code, 200);
+});
+
+await check('without the column for the counts everything works as before', async () => {
+  const db = withParts();
+  const old = { ...db, from: (name) => { const q = db.from(name); const select = q.select; q.select = (c) => (c === 'counted' ? { limit: async () => ({ data: null, error: { message: 'column dev_job_orders.counted does not exist' } }) } : select(c)); return q; } };
+  const line = async () => { const j = listOf(old.tables.dev_production_jobs, await readPortal(old, (t) => `dev_${t}`), { hardware: old.tables.dev_hardware_orders, parts: old.tables.dev_hardware_parts })[0]; assert.deepEqual(hardwareParts(j), []); return j.orders.find((o) => o.kind === 'hardware'); };
+  await line();
+  assert.equal((await call(old, 'order-arrived', { rowId: uid(1), kind: 'hardware', done: true })).code, 200);
+  assert.equal((await call(old, 'order-save', { rowId: uid(1), kind: 'hardware', changes: { shortNote: 'Two hinges' } })).code, 200);
+  assert.equal((await line()).shortNote, 'Two hinges'); assert.ok(!('counted' in old.tables.dev_job_orders[0]));
+});
+
+await check('a long list of missing parts stays short', () => {
+  const many = Array.from({ length: 19 }, (_, i) => ({ id: i, qty: 4, need: 4, came: 1, name: `Sample part number ${i}` }));
+  assert.ok(missingParts(many).length <= 120); assert.match(missingParts(many), /^3 Sample part number 0, .* and \d+ more$/);
+  assert.equal(missingParts([{ qty: 2, need: 2, came: 0, name: 'x'.repeat(130) }]), '1 part');
 });
 
 await check('two first saves on one order line both stay', async () => {

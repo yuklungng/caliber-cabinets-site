@@ -175,11 +175,13 @@ export function ShopPage() {
   const onHere = (job, kind, done, label, keep) => send('order-arrived', { job, kind, done, label }, { rowId: job.rowId, kind, done, ...(keep ? { keep } : {}), seen: orderSeen(job.orders.find((o) => o.kind === kind)) }, (j, d) => applyOrder(j, d.order));
   // seen: the materials line as it was when the box was opened, so a note made on another screen meanwhile is never written over.
   const onShort = (job, note, label, seen = orderSeen(job.orders.find((o) => o.kind === 'materials'))) => send('order-short', { job, kind: 'materials', note, label }, { rowId: job.rowId, note, seen }, (j, d) => applyOrder(j, d.order));
+  // count: { id, parts, seen }, or { undo: id } to take that count back. The server gives the line back only when nobody changed it since.
+  const onCount = (job, count, label) => send('order-count', { job, kind: 'hardware', count, label }, { rowId: job.rowId, ...count }, (j, d) => applyOrder(j, d.order));
   // closes: the return visits the crew was asked about. The server saves nothing when the tick would close other ones.
   const onItem = (job, item, done, closes = []) => send('item-tick', { job, item: item.id, done, label: item.text }, { id: item.id, done, ...(done ? { closes } : {}) }, (j, d) => applyVisits(applyItem(j, d.item), d.visits));
 
   if (!token) return <SignIn onSignedIn={setToken} />;
   if (denied) return <div style={{ padding: '40px', fontSize: '22px', fontFamily: 'system-ui, sans-serif' }}><p>{denied}</p><button type="button" onClick={signOut} style={{ fontSize: '20px', padding: '14px 22px' }}>Sign in again</button></div>;
-  return <ShopTouch jobs={jobs} today={today} loadedAt={loadedAt} offline={offline} onStep={onStep} onHere={onHere} onShort={onShort} onItem={onItem} onRetry={load}
+  return <ShopTouch jobs={jobs} today={today} loadedAt={loadedAt} offline={offline} onStep={onStep} onHere={onHere} onShort={onShort} onCount={onCount} onItem={onItem} onRetry={load}
     failed={failed} onDismiss={drop} />;
 }

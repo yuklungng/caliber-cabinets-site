@@ -1,5 +1,5 @@
 import { applyItem } from './shopStages.js';
-import { goingBack } from './jobRules.js';
+import { applyVisits, goingBack } from './jobRules.js';
 
 // The saves of the office's job screens, without React, so that scripts/test-production-portal.mjs can check them.
 
@@ -95,6 +95,15 @@ export function placeItem(data, item, { rowId, visitId }) {
   if (on) return { ...data, looseVisits: loose.map((v) => (v === on ? { ...v, items: put(v.items ?? [], item) } : v)) };
   const at = data.jobs.find((j) => has(j.punch, item.id))?.rowId ?? data.jobs.find((j) => visitId && has(j.visits, visitId))?.rowId ?? rowId;
   return onJobs(data, (j) => at && j.rowId === at, (j) => (has(j.punch, item.id) ? applyItem(j, item) : { ...j, punch: [...(j.punch ?? []), item] }));
+}
+
+/** data with a ticked line in it, and the visits as that tick left them: the last one closes a visit. */
+export function placeTick(data, { item, visits = [] }, place) {
+  const next = placeItem(data, item, place);
+  return {
+    ...next, jobs: next.jobs.map((j) => ((j.visits ?? []).some((v) => has(visits, v.id)) ? applyVisits(j, visits) : j)),
+    looseVisits: (next.looseVisits ?? []).map((v) => ({ ...v, ...visits.find((x) => x.id === v.id) })),
+  };
 }
 
 export function dropItem(data, id) {

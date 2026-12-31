@@ -282,6 +282,7 @@ export default function JobPage({ job, current, ops, saver, takeOff, nameOf, dat
     <section className="oj-box wide" style={back ? { order: -1 } : undefined}>
       <h3>Punch list and going back</h3>
       <Items place={{ rowId: job.rowId }} visits={visits} items={job.punch} ops={ops} />
+      {visits.some((v) => !v.done) && job.punch.some((i) => !i.done) && <p className="oj-note">Ticking the last line, here or on the touchscreen, closes the return visit.</p>}
       {visits.map((v) => <Visit key={v.id} visit={v} rowId={job.rowId} ops={ops} />)}
       <Waiting list={adding} />
       <div><button type="button" className="oj-btn" disabled={saver.pending > 0 || adding.length > 0} onClick={() => ops.visit({ rowId: job.rowId })}>+ Return visit</button></div>

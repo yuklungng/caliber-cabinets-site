@@ -4,7 +4,7 @@ import { goingBack, withOwnDay } from './jobRules.js';
 import { authHeaders } from './captureLib.js';
 import { unsavedWork } from '../../lib/unsavedWork.js';
 import { createAddForm } from './addJobForm.js';
-import { createQueue, dropItem, dropVisit, placeItem, placeVisit } from './saveQueue.js';
+import { createQueue, dropItem, dropVisit, placeItem, placeTick, placeVisit } from './saveQueue.js';
 
 // Saving for the office's job screens (api/_lib/productionPortal.js). Every field saves itself when it is changed. What could
 // not be saved is kept outside the pages (saveQueue.js), so it is still there after going back to the list, or to another part
@@ -163,7 +163,7 @@ export default function usePortalJobs({ setData: setHere, reload, enabled }) {
       }),
       tick: (place, item, done) => save({
         key: saveKeys.tick(item.id), changes: { done }, label: item.text, ...place,
-        run: async () => { const d = await portalCall('item-tick', { id: item.id, done }); setData((all) => placeItem(all, d.item, place)); },
+        run: async () => { const d = await portalCall('item-tick', { id: item.id, done }); setData((all) => placeTick(all, d, place)); },
       }),
       removeItem: (place, item) => save({
         key: `item ${item.id}`, label: item.text, ...place, clears: (u) => u.key === saveKeys.tick(item.id),

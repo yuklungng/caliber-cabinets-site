@@ -71,6 +71,30 @@ export const goingBack = (visits) => {
 };
 
 /**
+ * The return visits that are over once `item` is ticked, as ids: the crew closes a visit by ticking everything on its list.
+ * A visit that came with its own lines is over when those are done, and one without when the whole list is. What was added to
+ * the job itself counts for every visit. Of several visits without lines of their own only the next one is over: a later day
+ * was planned for something else. Asked by the touchscreen (to say so first) and by the server (to do it).
+ */
+export function visitsClosedBy(visits, punch, item) {
+  const items = punch.map((i) => (i.id === item.id ? { ...i, done: true } : i));
+  if (items.some((i) => !i.done && !i.visitId)) return [];
+  // By id on the same day, so that the screen and the server always mean the same visit.
+  const open = (visits ?? []).filter((v) => !v.done).sort((a, b) => (a.on ?? '9999').localeCompare(b.on ?? '9999') || String(a.id).localeCompare(String(b.id)));
+  const own = (v) => items.filter((i) => i.visitId === v.id);
+  const over = open.filter((v) => own(v).length && own(v).every((i) => i.done) && (!item.visitId || item.visitId === v.id));
+  if (over.length || items.some((i) => !i.done)) return over.map((v) => v.id);
+  return open.filter((v) => !own(v).length).slice(0, 1).map((v) => v.id);
+}
+
+/** The job after its visits were saved with a tick. Only visits it already shows change. */
+export const applyVisits = (job, saved) => {
+  if (!job.visits || !saved?.length) return job;
+  const visits = job.visits.map((v) => ({ ...v, ...saved.find((x) => x.id === v.id) }));
+  return { ...job, visits, visit: goingBack(visits) };
+};
+
+/**
  * The addresses a job shows: its own, and the return visit's when the job has none or the visit is at another house. The same place
  * is often written in two ways, so the house number decides.
  */

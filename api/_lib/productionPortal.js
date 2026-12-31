@@ -19,7 +19,7 @@
  *   visit-save    POST  { id, rowId | jobLabel, changes, remove }
  *   visit-job     POST  { id, rowId, tied }         ties a visit and its list to a job, or (tied: false) takes them off it again
  *   item-save     POST  { id, rowId | visitId, text, remove }
- *   item-tick     POST  { id, done }                   a punch item done or not (shop sign-in)
+ *   item-tick     POST  { id, done, closes }                 a punch item done or not (shop sign-in); the last one closes the return visit
  *   link-decide   POST  { jobRef, dealId, decision, basis }   confirm: this deal is the job's deal, any other one is set aside. reject: "not
  *                                                      this one", so it is not suggested again. unlink: takes a link away. No row is deleted
  *   invoice-edit  POST  { jobRef, op: 'add', numbers, source, isDeal } | { jobRef, op: 'remove' | 'primary', number }   a job's invoices. The
@@ -37,7 +37,7 @@ import { stableId } from './productionSync.js';
 import { batchGetDealNames } from './hubspot.js';
 import { NOT_ON } from './productionMode.js';
 import { ORDER_KINDS, SHOP_ONLY_STEPS, STATIONS, hardwareReceived, orderSeen } from '../../src/components/production/shopStages.js';
-import { ORDER_LABELS, addressOf, goingBack, likeJobs, nameParts, shortDealName, suggestJobs } from '../../src/components/production/jobRules.js';
+import { ORDER_LABELS, addressOf, goingBack, likeJobs, nameParts, shortDealName, suggestJobs, visitsClosedBy } from '../../src/components/production/jobRules.js';
 import { sameJobKey } from './productionFollow.js';
 import { TEST_DEAL_ID, TEST_NAME, isTestDeal } from './testLead.js';
 
@@ -514,6 +514,67 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
       if (lines.length) must(await from('job_changes').insert(lines));
       return lines.length > 0;
     };
+    // The return visits a punch item belongs to, with everything on their lists: the job's, or the item's own visit when that has
+    // no job. An item is where its visit is (readPortal).
+    const visitsOf = async (item) => {
+      const own = item.visit_id ? must(await from('job_visits').select('*').eq('id', item.visit_id).maybeSingle()) : null;
+      const jobId = own ? own.job_row_id : item.job_row_id;
+      const all = jobId ? must(await from('job_visits').select('*').eq('job_row_id', jobId)) : own ? [own] : [];
+      const [onJob, onVisit] = await Promise.all([
+        jobId ? from('job_items').select('*').eq('job_row_id', jobId).eq('list', 'punch') : { data: [] },
+        all.length ? from('job_items').select('*').in('visit_id', all.map((v) => v.id)).eq('list', 'punch') : { data: [] },
+      ]).then((r) => r.map(must));
+      // A line whose visit was taken off this job, and that has not followed yet, is with its visit.
+      const other = [...new Set(onJob.map((i) => i.visit_id).filter((id) => id && !all.some((v) => v.id === id)))];
+      const away = new Set(other.length ? must(await from('job_visits').select('id').in('id', other).is('removed_at', null)).map((v) => v.id) : []);
+      return { visits: all.filter((v) => !v.removed_at), items: [...new Map([...onJob.filter((i) => !away.has(i.visit_id)), ...onVisit].map((i) => [i.id, i])).values()] };
+    };
+    const sameTime = (a, b) => Boolean(a && b) && new Date(a).getTime() === new Date(b).getTime();
+    const setVisit = async (visit, columns, was) => {
+      await log(visit.job_row_id, `visit ${visit.id}.`, visit, columns);
+      must(await was(from('job_visits').update({ ...columns, updated_by: who, updated_at: now }).eq('id', visit.id)));
+    };
+    const live = (items) => items.filter((i) => !i.removed_at).map(shapeItem);
+    /** The visits as an answer gives them. The touchscreen is not told who closed one. */
+    const answer = (visits) => visits.map((v) => {
+      const { id, on, time, address, done, doneAt, doneBy } = shapeVisit(v);
+      return { id, on, time, address, done, doneAt, ...(auth.user?.role === 'shop' ? {} : { doneBy }) };
+    });
+    /**
+     * Closes the visits this ticked item was the last one of, at the time of the last tick. Answers how the visits are now.
+     * seen: the visits as they were before the tick. When two screens tick the last two lines at once, both close the same
+     * visit, not one each. Without it the tick was saved earlier and is asked again after a lost answer: then nothing more is
+     * closed when it, or a tick after it, closed one already, and a visit the office changed since is left as it is.
+     */
+    const visitsAfter = async (item, seen = null) => {
+      const { visits, items } = await visitsOf(item);
+      if (item.done && (seen || !visits.some((v) => v.done_at && new Date(v.done_at) >= new Date(item.done_at)))) {
+        const over = visitsClosedBy((seen ?? visits).map(shapeVisit), live(items), shapeItem(item));
+        const same = (v) => seen || !v.updated_at || new Date(v.updated_at) <= new Date(item.done_at);
+        for (const v of visits.filter((x) => over.includes(x.id) && !x.done_at && same(x))) {
+          // The latest tick on its list, which is another screen's when both came at once.
+          const own = items.filter((i) => i.done && i.done_at && !i.removed_at && (!i.visit_id || i.visit_id === v.id));
+          const last = own.reduce((a, b) => (new Date(b.done_at) > new Date(a.done_at) ? b : a), item);
+          const columns = { done_at: last.done_at, done_by: last.done_by };
+          await setVisit(v, columns, (q) => q.is('done_at', null));
+          Object.assign(v, columns);
+        }
+      }
+      return answer(visits);
+    };
+    /** A line is to do again, so a visit that a tick on this list closed (at the time of that tick) is open again. One the office closed stays,
+     *  and so does an earlier visit when a later one was closed too: only the last trip is still going on.
+     *  Nor does a line ticked after a visit was closed open it: that line was not part of it. */
+    const reopenVisits = async (item, skip = []) => { // answers which visits were closed, to skip those the second time
+      const { visits, items } = await visitsOf(item);
+      const shared = (v, i) => !i.visit_id || i.visit_id === v.id || !items.some((x) => x.visit_id === v.id);
+      const closed = visits.filter((x) => x.done_at && !skip.includes(x.id) && !(item.done_at && new Date(item.done_at) > new Date(x.done_at)) && shared(x, item) && items.some((i) => shared(x, i) && sameTime(i.done_at, x.done_at)));
+      const last = Math.max(...closed.map((v) => new Date(v.done_at).getTime()));
+      for (const v of closed.filter((x) => new Date(x.done_at).getTime() === last)) {
+        await setVisit(v, { done_at: null, done_by: null }, (q) => q.eq('done_at', v.done_at));
+      }
+      return visits.filter((v) => v.done_at).map((v) => v.id);
+    };
     const saveDetails = async (rowId, columns) => {
       const before = must(await from('job_details').select('*').eq('job_row_id', rowId).maybeSingle());
       if (await log(rowId, '', before, columns)) must(await from('job_details').upsert({ job_row_id: rowId, ...columns, updated_by: who, updated_at: now }, { onConflict: 'job_row_id' }));
@@ -982,9 +1043,15 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
         return res.status(200).json({ removed: body.id });
       }
       if (gone || (tick && !before)) return res.status(404).json({ error: 'That line was removed' });
-      if (tick && before.done === body.done) return res.status(200).json({ item: shapeItem(before) });
+      if (tick && before.done === body.done) return res.status(200).json({ item: shapeItem(before), visits: await visitsAfter(before) });
       const columns = tick ? { done: body.done, done_by: body.done ? who : null, done_at: body.done ? now : null }
         : { text: cleanText(body.text ?? null, 'The line', 300) || bad('Write what is to do') };
+      const seen = tick && body.done ? await visitsOf(before) : null;
+      if (seen && Array.isArray(body.closes)) { // the touchscreen says which visits it asked about; when it is not so any more, it has to look again
+        const over = visitsClosedBy(seen.visits.map(shapeVisit), live(seen.items), shapeItem(before));
+        if (over.length !== body.closes.length || over.some((id) => !body.closes.includes(id))) throw new Conflict('The list or the visit was changed. Look again.');
+      }
+      const wasClosed = tick && !body.done ? await reopenVisits(before) : null; // before the line itself: stopping halfway leaves a visit open, never closed too early
       let jobId = before?.job_row_id ?? null;
       if (!before) {
         const visit = body.visitId ? (isId(body.visitId) ? must(await from('job_visits').select('id, job_row_id').eq('id', body.visitId).is('removed_at', null).maybeSingle()) : bad('visitId is invalid')) : null;
@@ -998,7 +1065,8 @@ export async function handlePortal(req, res, auth, { tbl, tableMode, canWrite = 
       const row = must(before
         ? await from('job_items').update(write).eq('id', body.id).select('*').single()
         : await from('job_items').upsert({ id: body.id, list: 'punch', created_by: who, ...write }, { onConflict: 'id' }).select('*').single());
-      return res.status(200).json({ item: shapeItem(row) });
+      if (wasClosed) await reopenVisits(before, wasClosed); // and after it: another screen may have ticked the last line meanwhile
+      return res.status(200).json({ item: shapeItem(row), ...(tick ? { visits: await visitsAfter(row, seen?.visits) } : {}) });
     }
 
     // punch-import. The ids come from the sheet row, so doing it twice adds nothing, and what was removed here stays removed.

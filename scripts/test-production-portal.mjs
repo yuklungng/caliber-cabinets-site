@@ -14,9 +14,9 @@ import { buildRecords } from '../api/_lib/productionSync.js';
 import { shopMayCall } from '../api/_lib/auth.js';
 import { SHOP_ACTIONS } from '../api/_lib/production.js';
 import { WOOD, activeJobs, dueInfo, jobNeeds, jobStations, orderLines, orderSeen, orderState, stepBlocked } from '../src/components/production/shopStages.js';
-import { addressOf, findJobs, isByHand, isInstalled, missingOf, nameParts, notSavedText, officeSections, placesOf, shortDealName, suggestJobs, withOwnDay } from '../src/components/production/jobRules.js';
+import { addressOf, applyVisits, findJobs, isByHand, isInstalled, missingOf, nameParts, notSavedText, officeSections, placesOf, shortDealName, suggestJobs, visitsClosedBy, withOwnDay } from '../src/components/production/jobRules.js';
 import { createAddForm } from '../src/components/production/addJobForm.js';
-import { createQueue, dropVisit, placeItem, placeVisit, typedDay, waitingValue, whoseChange } from '../src/components/production/saveQueue.js';
+import { createQueue, dropVisit, placeItem, placeTick, placeVisit, typedDay, waitingValue, whoseChange } from '../src/components/production/saveQueue.js';
 
 delete process.env.HUBSPOT_ACCESS_TOKEN;
 let failed = 0;
@@ -77,10 +77,10 @@ const fresh = (over = {}) => database({
   dev_job_details: [], dev_job_orders: [], dev_job_visits: [], dev_job_items: [], dev_job_changes: [], dev_install_events: [], dev_job_step_ticks: [],
   payment_schedule: deal('11', '7001', { delivery_date: '2027-02-01' }), qb_txn: [{ txn_type: 'Invoice', doc_number: '7001', customer_id: 'c1' }], qb_customer: [{ id: 'c1', display_name: 'Sample Person' }], ...over,
 });
-async function call(db, action, body, { method = body ? 'POST' : 'GET', mode = 'dev' } = {}) {
+async function call(db, action, body, { method = body ? 'POST' : 'GET', mode = 'dev', role } = {}) {
   const r = { code: 0, body: null };
   const res = { setHeader() {}, status(c) { r.code = c; return res; }, json(b) { r.body = b; return res; } };
-  await handlePortal({ method, query: { action }, body }, res, { user: { name: 'Tester' } }, { tbl: (n) => `dev_${n}`, tableMode: () => mode, db });
+  await handlePortal({ method, query: { action }, body }, res, { user: { name: 'Tester', role } }, { tbl: (n) => `dev_${n}`, tableMode: () => mode, db });
   return r;
 }
 
@@ -274,6 +274,139 @@ await check('visits and items: add once, tick, take off the list, and never dele
   assert.equal((await visitDone(true)).code, 409, 'its list shows nowhere else, so it stays while something is open');
   await call(db, 'item-tick', { id: uid(61), done: true });
   assert.equal((await visitDone(true)).body.visit.doneBy, 'Tester'); assert.equal((await visitDone(false)).body.visit.done, false);
+});
+
+// ---- The crew closes a return visit by ticking everything on its list ---------------------------------------------------------
+
+await check('last tick: which visits are over', () => {
+  const v = (id, on, done = false) => ({ id, on, done });
+  const i = (id, visitId = null, done = false) => ({ id, visitId, done });
+  const over = (visits, punch, id) => visitsClosedBy(visits, punch, punch.find((x) => x.id === id));
+  assert.deepEqual(over([v('a')], [i(1), i(2)], 1), [], 'one still to do');
+  assert.deepEqual(over([v('a')], [i(1, null, true), i(2)], 2), ['a']);
+  assert.deepEqual(over([], [i(1)], 1), []); assert.deepEqual(over(undefined, [i(1)], 1), []);
+  assert.deepEqual(over([v('a', null, true)], [i(1)], 1), [], 'done already');
+  assert.deepEqual(over([v('later', '2027-02-01'), v('next', '2027-01-12')], [i(1)], 1), ['next'], 'a later day stays planned');
+  assert.deepEqual(over([v('a'), v('b')], [i(1, 'a'), i(2, 'b')], 1), ['a'], 'each has its own list');
+  assert.deepEqual(over([v('a'), v('b')], [i(1, 'a', true), i(2, 'b')], 2), ['b'], 'one the office opened again is left alone');
+  assert.deepEqual(over([v('a')], [i(1, 'a'), i(2)], 1), [], 'what was added to the job counts too');
+  assert.deepEqual(over([v('a'), v('c')], [i(1, 'a'), i(2, null, true)], 1), ['a'], 'a visit with no list was not this one');
+});
+
+const visiting = (over = {}) => fresh({ dev_production_jobs: [row(1)], dev_job_details: [{ job_row_id: uid(1), stage: 'finished' }],
+  dev_job_visits: [{ id: uid(60), job_row_id: uid(1), job_label: null, visit_on: '2027-01-12', who: 'Person', call_phone: '555', done_at: null, removed_at: null }],
+  dev_job_items: [50, 51].map((n) => ({ id: uid(n), job_row_id: uid(1), visit_id: null, list: 'punch', text: `line ${n}`, done: false, done_at: null, removed_at: null })), ...over });
+const tickItem = (db, n, done = true) => call(db, 'item-tick', { id: uid(n), done });
+const pause = () => new Promise((r) => setTimeout(r, 5));
+
+await check('last tick: closes the visit, says who, and undo opens it again', async () => {
+  const db = visiting();
+  const [v] = db.tables.dev_job_visits;
+  assert.equal((await tickItem(db, 50)).body.visits[0].done, false); await pause();
+  const last = (await tickItem(db, 51)).body;
+  assert.equal(last.visits[0].done, true); assert.equal(v.done_by, 'Tester'); assert.equal(v.done_at, last.item.doneAt);
+  assert.doesNotMatch(JSON.stringify(last.visits), /Person|555/, 'the touchscreen gets no people');
+  assert.ok(db.tables.dev_job_changes.some((c) => c.field === `visit ${uid(60)}.done_at`));
+  const [j] = listOf([row(1)], await readPortal(db, (n) => `dev_${n}`)); assert.equal(jobStations(j).current, null, 'nothing left: the job is finished again');
+  // Any line, not only the one ticked last.
+  assert.equal((await tickItem(db, 50, false)).body.visits[0].done, false); assert.equal(v.done_at, null);
+  await tickItem(db, 50); assert.ok(v.done_at);
+});
+
+await check('last tick: a visit the office closed or opened is left as it is', async () => {
+  const db = visiting();
+  await call(db, 'visit-save', { id: uid(60), changes: { done: true } }); await pause();
+  await tickItem(db, 50); await pause(); await tickItem(db, 50, false);
+  assert.ok(db.tables.dev_job_visits[0].done_at, 'closed by the office');
+  await call(db, 'visit-save', { id: uid(60), changes: { done: false } }); await pause();
+  await tickItem(db, 50); await pause(); await tickItem(db, 51); await pause();
+  await call(db, 'visit-save', { id: uid(60), changes: { done: false } });
+  assert.equal((await tickItem(db, 51)).body.visits[0].done, false, 'an old screen ticks what is ticked already');
+});
+
+await check('last tick: an answer that failed halfway is finished by trying again', async () => {
+  const db = visiting({ dev_job_items: [{ id: uid(50), job_row_id: uid(1), visit_id: null, list: 'punch', text: 'x', done: false, removed_at: null }] });
+  // The line was saved and the visit was not.
+  Object.assign(db.tables.dev_job_items[0], { done: true, done_at: new Date().toISOString(), done_by: 'Tester' }); await pause();
+  assert.equal((await tickItem(db, 50)).body.visits[0].done, true);
+});
+
+await check('last tick: only the last trip opens again', async () => {
+  const db = visiting();
+  await tickItem(db, 50); await tickItem(db, 51); await pause();
+  db.tables.dev_job_visits.push({ id: uid(61), job_row_id: uid(1), visit_on: '2027-02-01', done_at: null, removed_at: null });
+  await call(db, 'item-save', { id: uid(52), rowId: uid(1), text: 'more' }); await tickItem(db, 52);
+  assert.ok(db.tables.dev_job_visits.every((v) => v.done_at));
+  await tickItem(db, 50, false);
+  assert.deepEqual(db.tables.dev_job_visits.map((v) => Boolean(v.done_at)), [true, false]);
+});
+
+await check('last tick: sent twice, or two at once, never closes the next visit too', async () => {
+  const two = () => { const db = visiting(); db.tables.dev_job_visits.push({ id: uid(61), job_row_id: uid(1), visit_on: '2027-02-01', done_at: null, removed_at: null }); return db; };
+  const open = (db) => db.tables.dev_job_visits.map((v) => !v.done_at);
+  const db = two(); await tickItem(db, 50); await pause(); await tickItem(db, 51); await pause(); await tickItem(db, 51); await tickItem(db, 50);
+  assert.deepEqual(open(db), [false, true]);
+  for (let k = 0; k < 40; k++) { const at_ = two(); await Promise.all([tickItem(at_, 50), new Promise((r) => setTimeout(r, k % 4)).then(() => tickItem(at_, 51))]); assert.deepEqual(open(at_), [false, true]); }
+});
+
+await check('last tick: the screen and the server mean the same visit', async () => {
+  const [a, b] = [{ id: uid(60), done: false }, { id: uid(61), done: false }];
+  for (const l of [[a, b], [b, a]]) assert.deepEqual(visitsClosedBy(l, [{ id: 1, visitId: null, done: false }], { id: 1, visitId: null }), [uid(60)]);
+  // Taking a visit off the job stopped before its lines followed: they do not count here.
+  const db = visiting(); db.tables.dev_job_visits.push({ id: uid(62), job_row_id: null, job_label: 'x', done_at: null, removed_at: null });
+  db.tables.dev_job_items[0].visit_id = uid(62);
+  assert.equal((await call(db, 'item-tick', { id: uid(51), done: true, closes: [uid(60)] })).body.visits[0].done, true);
+  assert.equal(db.tables.dev_job_visits[1].done_at, null);
+});
+
+await check('last tick: after two at once, undo and a repeat of the later one still work', async () => {
+  const [t1, t2] = [1, 2].map((d) => `2027-01-0${d}T12:00:00.000Z`);
+  const both = () => { const db = visiting(); const [x, y] = db.tables.dev_job_items; Object.assign(x, { done: true, done_at: t1, done_by: 'One' }); Object.assign(y, { done: true, done_at: t2, done_by: 'Two' }); return db; };
+  const db = both(); db.tables.dev_job_visits.push({ id: uid(61), job_row_id: uid(1), visit_on: '2027-02-01', done_at: null, removed_at: null });
+  await tickItem(db, 50); const [v, next] = db.tables.dev_job_visits;
+  assert.deepEqual([v.done_at, v.done_by], [t2, 'Two']);
+  await tickItem(db, 51); assert.equal(next.done_at, null);
+  await tickItem(db, 51, false); assert.equal(v.done_at, null);
+});
+
+await check('last tick: a repeat after the office opened the visit again closes no other one', async () => {
+  const db = visiting(); db.tables.dev_job_visits.push({ id: uid(61), job_row_id: uid(1), visit_on: '2027-02-01', done_at: null, removed_at: null, updated_at: '2020-01-01T00:00:00Z' });
+  await tickItem(db, 50); await pause(); await tickItem(db, 51); await pause();
+  await call(db, 'visit-save', { id: uid(60), changes: { done: false } }); await tickItem(db, 51);
+  assert.deepEqual(db.tables.dev_job_visits.map((v) => Boolean(v.done_at)), [false, false]);
+});
+
+await check('last tick: the touchscreen has to have asked, and gets no name', async () => {
+  const db = visiting(); const shopTick = (n, closes) => call(db, 'item-tick', { id: uid(n), done: true, closes }, { role: 'shop' });
+  assert.equal((await shopTick(50, [uid(60)])).code, 409, 'the office added a line meanwhile');
+  assert.equal((await shopTick(50, [])).code, 200);
+  assert.equal((await shopTick(51, [])).code, 409, 'another screen ticked the rest meanwhile'); assert.equal(db.tables.dev_job_items[1].done, false);
+  const { visits } = (await shopTick(51, [uid(60)])).body; assert.equal(visits[0].done, true); assert.equal('doneBy' in visits[0], false);
+  assert.equal((await shopTick(51, [uid(60)])).code, 200, 'again after a lost answer');
+});
+
+await check('last tick: undoing a newer line leaves an earlier visit closed; an undo and a last tick at once leave it open', async () => {
+  const db = visiting(); await tickItem(db, 50); await tickItem(db, 51); await pause();
+  await call(db, 'item-save', { id: uid(52), rowId: uid(1), text: 'more' }); await tickItem(db, 52); await tickItem(db, 52, false);
+  assert.ok(db.tables.dev_job_visits[0].done_at);
+  for (let k = 0; k < 40; k++) {
+    const at_ = visiting(); await tickItem(at_, 50); await pause();
+    await Promise.all([tickItem(at_, 50, false), (async () => { for (let i = 0; i < k; i++) await null; return tickItem(at_, 51); })()]);
+    assert.equal(at_.tables.dev_job_visits[0].done_at, null, `overlap ${k}`);
+  }
+});
+
+await check('last tick: both screens show it at once', () => {
+  const visits = [{ id: 'v', on: null, who: 'Person', done: false }];
+  const job = { id: 1, rowId: 'r', punch: [{ id: 'i', done: false }], visits, visit: { on: null } };
+  const saved = [{ id: 'v', on: null, done: true }];
+  assert.deepEqual([applyVisits(job, saved).visit, applyVisits(job, saved).visits[0].who], [null, 'Person']);
+  assert.equal(applyVisits({ id: 2 }, saved).visits, undefined);
+  const data = { jobs: [job], looseVisits: [{ id: 'w', done: false, items: [{ id: 'k', done: false }] }] };
+  const a = placeTick(data, { item: { id: 'i', done: true }, visits: saved }, { rowId: 'r' });
+  assert.deepEqual([a.jobs[0].punch[0].done, a.jobs[0].visits[0].done, a.looseVisits[0].done], [true, true, false]);
+  const b = placeTick(data, { item: { id: 'k', done: true }, visits: [{ id: 'w', done: true }] }, { visitId: 'w' });
+  assert.deepEqual([b.looseVisits[0].done, b.looseVisits[0].items[0].done, b.jobs[0]], [true, true, job]);
 });
 
 await check('the shop sign-in may say "here" and tick punch items, and nothing else of this', () => {
@@ -539,6 +672,11 @@ await check('which job: stopped anywhere, no line is lost from view, and trying 
   }
 });
 
+await check('last tick: a visit without a job closes on its own list', async () => {
+  const db = tying(); await tickItem(db, 81);
+  assert.ok(db.tables.dev_job_visits[0].done_at); assert.equal(db.tables.dev_job_items.find((i) => i.id === uid(83)).done, false);
+});
+
 await check('which job: a finished job shows at Install with only its punch list, until every visit and line is done', async () => {
   const db = tying({ dev_job_details: [{ job_row_id: uid(1), stage: 'finished' }] });
   db.tables.dev_job_visits.push({ ...LOOSE, id: uid(90), job_label: 'Fay Dummyson', visit_on: '2027-01-11' });
@@ -551,10 +689,8 @@ await check('which job: a finished job shows at Install with only its punch list
   assert.deepEqual(shapeForShop(j).visit, { on: '2027-01-11', time: null, address: '12 Sample St, Sampletown' }, 'the next day, and where to go');
   assert.equal(j.address, null, "the visit's address is not written on the job");
   assert.deepEqual(jobNeeds(j, TODAY), []);
-  for (const id of [uid(81), uid(91)]) await call(db, 'item-tick', { id, done: true });
-  assert.equal((await shop()).on, 1);
-  await call(db, 'visit-save', { id: uid(80), changes: { done: true } }); assert.equal((await shop()).on, 1);
-  await call(db, 'visit-save', { id: uid(90), changes: { done: true } }); assert.deepEqual([(await shop()).on, (await shop()).at], [0, null]);
+  await call(db, 'item-tick', { id: uid(81), done: true }); assert.equal((await shop()).on, 1);
+  await call(db, 'item-tick', { id: uid(91), done: true }); assert.deepEqual([(await shop()).on, (await shop()).at], [0, null]);
 });
 
 await check('which job: a job still in the shop keeps its station and what it is missing', () => {

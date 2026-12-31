@@ -124,7 +124,9 @@ export const shapeForShop = (j) => ({
   // From the portal's own tables (productionPortal.js); absent until they exist.
   ...(j.orders ? {
     stage: j.stage, inShop: j.inShop, orders: j.orders, address: j.address, contact: j.contact,
-    punch: j.punch.map((i) => ({ id: i.id, text: i.text, done: i.done, doneAt: i.doneAt })), visit: j.visit,
+    punch: j.punch.map((i) => ({ id: i.id, visitId: i.visitId, text: i.text, done: i.done, doneAt: i.doneAt })), visit: j.visit,
+    // Which visits there are, so the screen can say that the last tick closes one.
+    visits: j.visits.map((v) => ({ id: v.id, on: v.on, time: v.time, address: v.address, done: v.done })),
   } : {}),
 });
 

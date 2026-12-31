@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { STATIONS, WOOD, WOODS, byInstallDate, dueInfo, hardwareReceived, jobNeeds, jobStations, justFinished, openPunch, orderLines, orderSeen, orderState, readShort, readyTarget, stationCounts, stuckDays, trafficJam, writeShort } from './shopStages.js';
 import { FactIcon, SignalIcon, StationIcon, StepIcon } from './shopIcons.jsx';
-import { nameParts, placesOf } from './jobRules.js';
+import { nameParts, placesOf, visitsClosedBy } from './jobRules.js';
 import './shopTouch.css';
 
 // The shop touchscreen: a board of the six stations with a card per job, and one job's steps as big pictures.
@@ -191,7 +191,7 @@ function JobScreen({ job, today, onBack, onStep, onHere, onShort, onItem, notSav
   const [held, setHeld] = useState(null); // the station of the step just saved, kept in view for a moment so its tick is seen
   const [busy, setBusy] = useState(null);
   const [last, setLast] = useState(null); // what was just finished, for Undo: { name, label, station, icon, undo }
-  const [asking, setAsking] = useState(null); // a question in the middle of the screen: { kind: 'undo' | 'load' | 'finish' | 'wood', name, label, icon, undo }
+  const [asking, setAsking] = useState(null); // a question in the middle of the screen: { kind: 'undo' | 'load' | 'visit' | 'finish' | 'wood', name, label, icon, undo }
   const latest = useRef(job); // an Undo is tapped after the job has changed
   useEffect(() => { latest.current = job; }, [job]);
   const [hint, setHint] = useState(null); // why a tap did nothing: the step to do (or undo) first
@@ -252,8 +252,11 @@ function JobScreen({ job, today, onBack, onStep, onHere, onShort, onItem, notSav
 
   function tapItem(item) {
     if (busy || Date.now() < quietUntil.current) return;
-    const it = { name: item.id, label: item.text, station: 'out', icon: <StepIcon step="Punch list done" station="out" size={200} />, go: (on) => onItem(latest.current, item, on) };
+    const over = visitsClosedBy(job.visits, job.punch, item);
+    const it = { name: item.id, label: item.text, station: 'out', icon: <StepIcon step="Punch list done" station="out" size={200} />, go: (on) => onItem(latest.current, item, on, over) };
     if (item.done) setAsking({ kind: 'undo', name: item.id, label: item.text, icon: it.icon, undo: () => run(it, false) });
+    // The last line closes the return visit, so that is asked first: lines are also ticked while the parts are being packed.
+    else if (over.length) setAsking({ kind: 'visit', name: item.id, label: item.text, icon: it.icon, go: () => run({ ...it, label: 'Visit done' }, true) });
     else run(it, true);
   }
 
@@ -376,6 +379,12 @@ function JobScreen({ job, today, onBack, onStep, onHere, onShort, onItem, notSav
         </Ask>
       )}
       {asking?.kind === 'wood' && <WoodShort note={asking.note} onSave={(note) => saveShort(note, asking)} onClose={() => setAsking(null)} />}
+      {asking?.kind === 'visit' && (
+        <Ask title={asking.label} question="Last one. All done at the house?" picture={asking.icon} onClose={() => setAsking(null)}>
+          <button type="button" className="yes" onClick={() => setAsking(null)}><FactIcon name="back" size={48} color="currentColor" /> Not yet</button>
+          <button type="button" onClick={asking.go}><FactIcon name="check" size={48} color="currentColor" /> Visit done</button>
+        </Ask>
+      )}
       {asking?.kind === 'finish' && (
         <Ask title={asking.label} question="Job finished?" picture={<StepIcon step={asking.name} station={station.key} size={200} />} onClose={() => setAsking(null)}>
           <button type="button" className="yes" onClick={() => setAsking(null)}><FactIcon name="back" size={48} color="currentColor" /> Not yet</button>

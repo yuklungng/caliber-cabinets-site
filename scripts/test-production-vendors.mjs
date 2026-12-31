@@ -6,6 +6,7 @@ import { nonPartReason } from '../src/components/production/reviewHints.js';
 import { caldoorPageParts, joinTiles, nameParts } from '../src/components/production/catalogReader.js';
 import { hafelePageParts } from '../src/components/production/hafeleReader.js';
 import { chapterOf, isOpening, pictureFor, revashelfChapters, revashelfPage } from '../src/components/production/revashelfReader.js';
+import { saliceGuide, saliceLoad, salicePage } from '../src/components/production/saliceReader.js';
 import { grassPage, grassTitle } from '../src/components/production/grassReader.js';
 import { findDomains, guessReader, guessVendor, hostOf, nameKey } from '../src/components/production/vendorMatch.js';
 
@@ -393,12 +394,66 @@ check('Grass: two tables side by side, and two pack sizes of one product', () =>
   ]);
 });
 
+check('a vendor name counts only as whole words', () => {
+  const vendors = [{ id: 'g', name: 'Grass' }, { id: 't', name: 'Topknobs' }];
+  assert.equal(guessVendor({ text: 'Bisagras serie M' }, vendors), null);
+  assert.equal(guessVendor({ text: 'Top Knobs 2026' }, vendors).vendorId, 't');
+  for (const fileName of ['Grass_slides.pdf', 'Grass2024.pdf', '2026Grass.csv', 'GrassCatalog.pdf', 'GRASS2026.csv']) assert.equal(guessVendor({ fileName }, vendors)?.vendorId, 'g', fileName);
+  for (const fileName of ['TopKnobs2026.pdf', 'top-knobs.pdf', 'Topknobs.csv']) assert.equal(guessVendor({ fileName }, vendors)?.vendorId, 't', fileName);
+  assert.equal(guessVendor({ fileName: 'Bisagras serie M.pdf' }, vendors), null);
+});
+
+check('Salice: what a guide number says', () => {
+  assert.deepEqual(saliceGuide('G7U9P999CXF2'), { kind: 'Progressa+ slide, push to open, for 3/4" sides', short: true, box: '2 pairs' });
+  assert.equal(saliceGuide('G5U6S999XXF6').kind, 'Progressa slide, soft close, for 5/8" sides');
+  assert.equal(saliceGuide('G7E6Q999XXF6').kind, 'Progressa+ Shelf slide, push to open');
+  assert.equal(saliceGuide('A7955/999 CP6').kind, 'Futura Smove slide, soft close, for 3/4" sides');
+  assert.equal(saliceGuide('A1234/999 CP6'), null);
+  assert.equal(saliceLoad([w('- 99 Lbs Static load capacity', 40, 200, 100)]), '99 lb static');
+  assert.equal(saliceLoad([w('- Load capacity: 98 lbs static/76 lbs dynamic.', 40, 200, 100)]), '98 lb static, 76 lb dynamic');
+});
+
+check('Salice: guide tables, with hidden text on top of a row and an empty cell', () => {
+  const page = [
+    w('MINIMUM INSIDE', 305, 371, 364), w('MAXIMUM INSIDE', 474, 542, 364), w('MINIMUM INSIDE', 229, 294, 368), w('METAL SOCKET', 309, 367, 380), w('PLASTIC SOCKET', 385, 450, 380), w('METAL/PLASTIC SOCKET', 461, 555, 380),
+    w('G5U6S998XXF6', 51, 115, 393), w('998 mm (39”)', 127, 178, 393), w('900 mm', 188, 218, 393), w('901 mm', 247, 276, 393), w('902 mm', 323, 353, 393), w('903 mm', 402, 432, 393), w('904 mm', 493, 523, 393),
+    w('G5U6S999XXF6', 51, 115, 407), w('999 mm (40”)', 127, 178, 407), w('RUNNER LENGTH', 189, 253, 409), w('910 mm', 188, 218, 407), w('912 mm', 323, 353, 407), w('914 mm', 493, 523, 407),
+    w('G5U6S999CXF6', 61, 125, 720), w('999 mm (40”)', 150, 200, 720), w('920 mm', 250, 280, 720), w('921 mm', 400, 430, 720),
+  ];
+  const photos = [rect(41, 59, 264, 208), rect(42, 463, 264, 596), rect(337, 118, 381, 163)];
+  const [a, b, c, ...rest] = salicePage(page, photos, '99 lb static');
+  assert.equal(rest.length, 0);
+  assert.equal(a.name, 'Progressa slide, soft close, for 5/8" sides – 39"');
+  assert.equal(a.options, 'Drawer length: 998 mm (39”)\nRunner length: 900 mm\nMin inside cabinet depth: 901 mm\nMin inside cabinet depth, metal socket: 902 mm\nMin inside cabinet depth, plastic socket: 903 mm\nMax inside cabinet depth, with socket: 904 mm\nLoad: 99 lb static\nLoad with rear sockets: up to 75 lb\nBox: 6 pairs');
+  assert.equal(b.options, 'Drawer length: 999 mm (40”)\nRunner length: 910 mm\nMin inside cabinet depth, metal socket: 912 mm\nMax inside cabinet depth, with socket: 914 mm\nLoad: 99 lb static\nLoad with rear sockets: up to 75 lb\nBox: 6 pairs');
+  assert.equal(c.name, 'Progressa slide, soft close, for 5/8" sides – 40", short cabinet member');
+  assert.deepEqual([a, b, c].map((p) => p.rect.y0), [59, 59, 463]);
+  // The packaging list has no sizes, so nothing is taken from it.
+  assert.deepEqual(salicePage([w('G5U6S999XXF6', 88, 150, 558), w('999 mm', 250, 280, 558), w('6 prs', 380, 400, 558)], [], null), []);
+});
+
+check('Salice: accessories take the photo beside or under their number, not a drawing or a mention', () => {
+  const left = salicePage([w('AGSK7C5B', 411, 460, 82, 10)], [rect(42, 101, 210, 209), rect(248, 110, 276, 173)]);
+  assert.deepEqual(left.map((p) => [p.itemNumber, p.rect.x0]), [['AGSK7C5B', 42]]);
+  const right = salicePage([w('V136X114I', 52, 100, 304, 10)], [rect(54, 327, 83, 367), rect(129, 304, 332, 433), rect(45, 683, 332, 756)]);
+  assert.equal(right[0].rect.x0, 129);
+  const under = salicePage([w('Clip part number: A750.010', 315, 420, 250)], [rect(122, 322, 338, 541), rect(315, 501, 571, 650), rect(314, 337, 571, 500)]);
+  assert.equal(under[0].rect.x0, 314);
+  assert.deepEqual(salicePage([w('A750.010', 199, 230, 297, 10)], [rect(198, 311, 302, 372)]), []);
+  // Locking devices: the right and the left one together.
+  const pair = salicePage([w('AFCGXX3B', 272, 313, 99)], [rect(272, 118, 316, 162), rect(272, 164, 316, 208), rect(337, 118, 381, 163)]);
+  assert.deepEqual(pair[0].rect, rect(272, 118, 316, 208));
+});
+
 check('Häfele catalogs are told apart from Cal Door ones', () => {
   assert.equal(guessReader('KITCHEN SOLUTIONS 2026 www.hafele.com'), 'hafele');
   assert.equal(guessReader('Echo Wood caldoor.com'), 'caldoor');
   assert.equal(guessReader('our core Rev-A-Shelf ® product lines'), 'revashelf');
   assert.equal(guessReader('SLIDE SYSTEM www.grassusa.com'), 'grass');
   assert.equal(guessReader('Top Knobs 2026 catalog'), null);
+  assert.equal(guessReader('SALICE | FUTURA | usa'), 'salice');
+  assert.equal(guessReader('Progressa Technical information SALICE AMERICA INC.'), 'salice');
+  assert.equal(guessReader('SALICE | KITCHEN SPACE ORGANIZERS - usa'), null); // only its drawer guide catalogs
 });
 
 if (failed) { console.log(`${failed} FAILED`); process.exit(1); } else console.log('ALL PASSED');

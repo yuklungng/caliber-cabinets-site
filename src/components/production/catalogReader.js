@@ -78,9 +78,9 @@ export async function pictureBoxes(pdfjs, page, viewport) {
 
 /**
  * The page's text runs with their boxes in page points from the top left: [{ text, x0, x1, top, size }].
- * A run printed twice on top of itself (a stray overprint, e.g. "CMP-248" over "MP-248") is kept once.
+ * A run printed twice on top of itself (a stray overprint, e.g. "CMP-248" over "MP-248") is kept once, unless overlaps.
  */
-export async function pageText(pdfjs, page, viewport) {
+export async function pageText(pdfjs, page, viewport, { overlaps = false } = {}) {
   const tc = await page.getTextContent();
   const items = [];
   for (const it of tc.items) {
@@ -91,7 +91,7 @@ export async function pageText(pdfjs, page, viewport) {
     // Text printed sideways (section tabs down the page edge) does not cover the text beside it.
     const turned = Math.abs(m[1]) > Math.abs(m[0]);
     const t = { text, x0: m[4], x1: m[4] + it.width, top: m[5] - size * 0.9, size, ...(turned && { turned }) };
-    const dup = items.find((o) => !o.turned === !turned && Math.abs(o.top - t.top) < o.size * 0.6
+    const dup = !overlaps && items.find((o) => !o.turned === !turned && Math.abs(o.top - t.top) < o.size * 0.6
       && Math.min(o.x1, t.x1) - Math.max(o.x0, t.x0) > 0.6 * Math.min(o.x1 - o.x0, t.x1 - t.x0));
     if (!dup) items.push(t);
   }

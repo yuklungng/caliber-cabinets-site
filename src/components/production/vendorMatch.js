@@ -37,6 +37,13 @@ export const READER_INFO = {
     website: 'grassusa.com',
     signature: /grassusa\.com|grass america/i,
   },
+  salice: {
+    label: 'Salice drawer guides (Progressa, Futura)',
+    vendorName: 'Salice',
+    website: 'salice.com',
+    reads: 'Salice drawer guide', // not its hinge and kitchen catalogs
+    signature: /\bprogressa\b|\bfutura (smove|push)\b|salice \| futura/i,
+  },
 };
 
 // Web addresses that say nothing about the vendor.
@@ -60,8 +67,18 @@ export function hostOf(website) {
 
 /** A name boiled down for matching: letters and digits only, no "inc", "and", "usa". */
 export function nameKey(name) {
-  return String(name ?? '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
-    .replace(/&/g, ' ').replace(/\b(inc|llc|co|corp|and|the|usa|us)\b/g, ' ').replace(/[^a-z0-9]+/g, '');
+  return nameWords(name).join('');
+}
+const nameWords = (name) => String(name ?? '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
+  .replace(/&/g, ' ').replace(/\b(inc|llc|co|corp|and|the|usa|us)\b/g, ' ').split(/[^a-z0-9]+/).filter(Boolean);
+
+/** Whether a nameKey is one or more whole words of the text ("Top Knobs" for topknobs), not "bisagras serie" for grass. */
+function hasName(words, key) {
+  return words.some((_, i) => {
+    let run = '';
+    for (let k = i; k < words.length && run.length < key.length; k++) run += words[k];
+    return run === key;
+  });
 }
 
 /** Which reader's layout this looks like, or null. */
@@ -78,8 +95,9 @@ export function guessReader(text) {
  */
 export function guessVendor(clues, vendors) {
   const domains = clues.domains ?? [];
-  const text = nameKey(clues.text);
-  const file = nameKey(clues.fileName);
+  const text = nameWords(clues.text);
+  // File names run words together: "TopKnobs2026.pdf".
+  const file = nameWords(String(clues.fileName ?? '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').replace(/(\p{L})(\d)/gu, '$1 $2').replace(/(\d)(\p{L})/gu, '$1 $2'));
   const scores = new Map();
   const add = (v, pts, why) => {
     const s = scores.get(v.id) ?? { pts: 0, why: [] };
@@ -93,8 +111,8 @@ export function guessVendor(clues, vendors) {
     if (clues.reader && (v.readers ?? []).includes(clues.reader)) add(v, 8, 'same layout as its earlier catalog');
     if (info && ((host && host === hostOf(info.website)) || nameKey(v.name) === nameKey(info.vendorName))) add(v, 6, 'the catalog layout');
     const key = nameKey(v.name);
-    if (key.length >= 4 && text.includes(key)) add(v, 4, 'its name is in the file');
-    if (key.length >= 4 && file.includes(key)) add(v, 3, 'its name is in the file name');
+    if (key.length >= 4 && hasName(text, key)) add(v, 4, 'its name is in the file');
+    if (key.length >= 4 && hasName(file, key)) add(v, 3, 'its name is in the file name');
   }
   const best = [...scores.entries()].sort((a, b) => b[1].pts - a[1].pts)[0];
   if (best) return { vendorId: best[0], why: best[1].why.join('; ') };

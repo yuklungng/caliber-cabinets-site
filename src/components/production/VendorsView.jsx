@@ -4,6 +4,7 @@ import { READERS, detectCatalog, readCaldoor } from './catalogReader.js';
 import { readHafele } from './hafeleReader.js';
 import { readRevashelf } from './revashelfReader.js';
 import { readGrass } from './grassReader.js';
+import { readSalice } from './saliceReader.js';
 import { looksLikePriceBook } from './priceBookReader.js';
 import { PartPriceTables, PriceBookRead, PricesPanel } from './PriceBooksView.jsx';
 import { READER_INFO, findDomains, guessVendor } from './vendorMatch.js';
@@ -35,7 +36,7 @@ const FILE_STATUS = {
 function NoReader({ hint }) {
   return (
     <p role="status" style={{ margin: 0, fontSize: '13px', padding: '10px 12px', border: '1px solid #93c5fd', background: '#eff6ff', color: '#1e3a8a', borderRadius: '6px' }}>
-      <strong>The portal cannot read this catalog yet.</strong> Nothing was saved, so keep the PDF. It can read {Object.values(READER_INFO).map((i) => i.vendorName).join(', ')} catalogs. {hint}
+      <strong>The portal cannot read this catalog yet.</strong> Nothing was saved, so keep the PDF. It can read {Object.values(READER_INFO).map((i) => i.reads ?? i.vendorName).join(', ')} catalogs. {hint}
     </p>
   );
 }
@@ -755,8 +756,9 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = '' 
       const r = reader === 'hafele' ? await readHafele(file, { ...opts, ...range })
         : reader === 'revashelf' ? await readRevashelf(file, { ...opts, ...range })
           : reader === 'grass' ? await readGrass(file, { ...opts, ...range })
-            : reader === 'caldoor' ? await readCaldoor(file, opts)
-              : null;
+            : reader === 'salice' ? await readSalice(file, { ...opts, ...range })
+              : reader === 'caldoor' ? await readCaldoor(file, opts)
+                : null;
       if (!r) throw new Error('no reader for this layout');
       thumbs.current.forEach((t) => URL.revokeObjectURL(t.url));
       // One thumbnail per picture (a Häfele block's parts share one), named after its first part.

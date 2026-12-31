@@ -31,6 +31,12 @@ export const READER_INFO = {
     website: 'rev-a-shelf.com',
     signature: /rev-a-shelf/i,
   },
+  grass: {
+    label: 'Grass (slide tables with an Item No. column)',
+    vendorName: 'Grass',
+    website: 'grassusa.com',
+    signature: /grassusa\.com|grass america/i,
+  },
 };
 
 // Web addresses that say nothing about the vendor.

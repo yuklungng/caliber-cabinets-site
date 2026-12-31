@@ -3,6 +3,7 @@ import { guessColumns, parseCsv } from './csv.js';
 import { READERS, detectCatalog, readCaldoor } from './catalogReader.js';
 import { readHafele } from './hafeleReader.js';
 import { readRevashelf } from './revashelfReader.js';
+import { readGrass } from './grassReader.js';
 import { looksLikePriceBook } from './priceBookReader.js';
 import { PartPriceTables, PriceBookRead, PricesPanel } from './PriceBooksView.jsx';
 import { READER_INFO, findDomains, guessVendor } from './vendorMatch.js';
@@ -753,8 +754,9 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = '' 
       const range = { from: Number(fromPage) || 1, to: Number(toPage) || Infinity };
       const r = reader === 'hafele' ? await readHafele(file, { ...opts, ...range })
         : reader === 'revashelf' ? await readRevashelf(file, { ...opts, ...range })
-          : reader === 'caldoor' ? await readCaldoor(file, opts)
-            : null;
+          : reader === 'grass' ? await readGrass(file, { ...opts, ...range })
+            : reader === 'caldoor' ? await readCaldoor(file, opts)
+              : null;
       if (!r) throw new Error('no reader for this layout');
       thumbs.current.forEach((t) => URL.revokeObjectURL(t.url));
       // One thumbnail per picture (a Häfele block's parts share one), named after its first part.

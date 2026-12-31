@@ -6,6 +6,7 @@ import { nonPartReason } from '../src/components/production/reviewHints.js';
 import { caldoorPageParts, joinTiles, nameParts } from '../src/components/production/catalogReader.js';
 import { hafelePageParts } from '../src/components/production/hafeleReader.js';
 import { chapterOf, isOpening, pictureFor, revashelfChapters, revashelfPage } from '../src/components/production/revashelfReader.js';
+import { grassPage, grassTitle } from '../src/components/production/grassReader.js';
 import { findDomains, guessReader, guessVendor, hostOf, nameKey } from '../src/components/production/vendorMatch.js';
 
 let failed = 0;
@@ -334,10 +335,70 @@ check('Rev-A-Shelf reader: chapters from the contents page, and the index is ski
   assert.deepEqual(revashelfPage(index, [], 612, 783), { index: true, parts: [], captions: [], prices: [] });
 });
 
+// Grass: made-up rows laid out like its tables. w(text, x0, x1, top, size)
+const w = (text, x0, x1, top, size = 8) => ({ text, x0, x1, top, size });
+const slidePage = [
+  w('Dynapro 77, Full Extension Slide, 2D', 23, 298, 21, 16), w('For testing', 23, 200, 45, 15),
+  w('Dynapro 77 Slides, 100 lb (45 kg)', 27, 200, 230),
+  w('Drawer Length', 162, 210, 253), w('Nominal Length', 218, 270, 253), w('Item No.', 450, 478, 253), w('PU', 524, 534, 253),
+  w('533 (21', 162, 185, 266), w('"', 185, 188, 266), w(')', 188, 190, 266), w('551 (21 11/16")', 218, 263, 266),
+  w('F130', 450, 467, 266), w('999', 467, 479, 266), w('013', 479, 492, 266), w('604', 492, 503, 266), w('5', 527, 531, 266),
+  w('457 (18") LH', 162, 200, 280), w('F130', 450, 466, 280), w('999', 466, 477, 280), w('014', 477, 490, 280), w('204U', 489, 505, 280), w('364', 524, 534, 280),
+  w('14', 23, 31, 768),
+];
+const rect = (x0, y0, x1, y1) => ({ x0, y0, x1, y1 });
+
+check('Grass: a slide table, with split numbers and the page number not taken for a badge', () => {
+  const [a, b, ...rest] = grassPage(slidePage, [rect(21, 84, 186, 212), rect(39, 246, 144, 330)], grassTitle(slidePage));
+  assert.equal(rest.length, 0);
+  assert.equal(a.itemNumber, 'F130999013604');
+  assert.equal(a.name, 'Dynapro 77, Full Extension Slide, 2D – 21"');
+  assert.equal(a.options, 'Drawer Length: 533 (21")\nNominal Length: 551 (21 11/16")\nPack: 5');
+  assert.deepEqual(a.rect, rect(39, 246, 144, 330));
+  assert.equal(b.itemNumber, 'F130999014204U');
+  assert.equal(b.name, 'Dynapro 77, Full Extension Slide, 2D – 18", left');
+});
+
+check('Grass: numbered pictures, two number columns, and the product line from the page before', () => {
+  const page = [
+    w('Front Locking Devices and Accessories', 23, 298, 21, 16), w('Front Locking Devices', 27, 201, 85),
+    w('Description', 162, 199, 102), w('Non-flanged Item No. (a)', 339, 418, 102), w('Flanged Item No. (b)', 427, 493, 102), w('PU', 525, 535, 102),
+    w('1a', 23, 33, 107), w('1b', 23, 33, 175), w('2', 25, 31, 237),
+    w('1', 153, 157, 128), w('Locking device, left*', 162, 293, 128), w('99901-12', 339, 367, 128), w('99902-12', 427, 456, 128), w('200', 524, 536, 128),
+    w('Locking device, right', 162, 293, 143), w('99903-12', 339, 367, 143), w('-', 440, 442, 143), w('200', 524, 536, 143),
+    w('2', 153, 157, 190), w('Tilt adapter', 162, 247, 190), w('F134', 427, 443, 190), w('999888777', 443, 480, 190), w('200', 524, 536, 190),
+  ];
+  const r = grassPage(page, [rect(20, 96, 117, 160), rect(19, 163, 114, 230), rect(18, 240, 60, 300), rect(62, 243, 110, 303)], grassTitle(page, grassTitle(slidePage)));
+  assert.deepEqual(r.map((p) => [p.itemNumber, p.name]), [
+    ['99901-12', 'Locking device, left'], ['99902-12', 'Locking device, left, flanged'], ['99903-12', 'Locking device, right'],
+    ['F134999888777', 'Tilt adapter – Dynapro'],
+  ]);
+  assert.deepEqual(r.map((p) => p.rect.y0), [96, 163, 96, 240]);
+  assert.equal(r[3].rect.x1, 110); // two pictures side by side
+});
+
+check('Grass: two tables side by side, and two pack sizes of one product', () => {
+  const page = [
+    w('Sensomatic', 23, 111, 21, 16),
+    w('2', 29, 34, 353), w('Test Cable', 46, 187, 353), w('3', 299, 304, 353), w('Test Connector', 316, 375, 353),
+    w('Length', 112, 135, 376), w('Item No.', 184, 211, 376), w('PU', 261, 270, 376), w('Item No.', 454, 481, 376), w('PU', 531, 540, 376),
+    w('750mm', 112, 135, 389), w('F121999285207', 184, 237, 389), w('10', 261, 269, 389),
+    w('Test connector', 382, 432, 389), w('99911-01', 454, 507, 389), w('1', 531, 539, 389),
+    w('Test connector', 382, 432, 403), w('99911-02', 454, 507, 403), w('50', 531, 539, 403),
+  ];
+  const r = grassPage(page, [rect(21, 365, 102, 449), rect(291, 370, 377, 444)], grassTitle(page));
+  assert.deepEqual(r.map((p) => [p.itemNumber, p.name, p.rect.x0]), [
+    ['F121999285207', 'Test Cable, 750mm – Sensomatic', 21],
+    ['99911-01', 'Test connector, pack of 1', 291], ['99911-02', 'Test connector, pack of 50', 291],
+  ]);
+});
+
 check('Häfele catalogs are told apart from Cal Door ones', () => {
   assert.equal(guessReader('KITCHEN SOLUTIONS 2026 www.hafele.com'), 'hafele');
   assert.equal(guessReader('Echo Wood caldoor.com'), 'caldoor');
   assert.equal(guessReader('our core Rev-A-Shelf ® product lines'), 'revashelf');
+  assert.equal(guessReader('SLIDE SYSTEM www.grassusa.com'), 'grass');
+  assert.equal(guessReader('Top Knobs 2026 catalog'), null);
 });
 
 if (failed) { console.log(`${failed} FAILED`); process.exit(1); } else console.log('ALL PASSED');

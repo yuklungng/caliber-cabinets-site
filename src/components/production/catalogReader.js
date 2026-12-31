@@ -11,9 +11,9 @@
 
 import { READER_INFO, findDomains, guessReader } from './vendorMatch.js';
 
-const PICTURE_DPI = 110;
-const PAGE_JPEG = 0.7;
-const PART_JPEG = 0.82;
+export const PICTURE_DPI = 110;
+export const PAGE_JPEG = 0.7;
+export const PART_JPEG = 0.82;
 
 export const READERS = Object.fromEntries(Object.entries(READER_INFO).map(([k, v]) => [k, v.label]));
 

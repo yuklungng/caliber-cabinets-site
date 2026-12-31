@@ -5,7 +5,7 @@ import { readHafele } from './hafeleReader.js';
 import { readRevashelf } from './revashelfReader.js';
 import { looksLikePriceBook } from './priceBookReader.js';
 import { PartPriceTables, PriceBookRead, PricesPanel } from './PriceBooksView.jsx';
-import { findDomains, guessVendor } from './vendorMatch.js';
+import { READER_INFO, findDomains, guessVendor } from './vendorMatch.js';
 import { nonPartReason } from './reviewHints.js';
 import { call, pool, uploadTo, ctl, primary, field, card, muted, money, fmtDay, fmtSize, todayIso, isPdf, isCsv, useDebounced } from './vendorLib.js';
 import { Labeled, Err, DropZone, PartWindow } from './vendorUi.jsx';
@@ -29,6 +29,15 @@ const FILE_STATUS = {
   extracting: ['Upload not finished', '#fef3c7', '#92400e'], extracted: ['Read, parts in use', '#dbeafe', '#1e40af'],
   reviewed: ['Done', '#dbeafe', '#1e40af'], failed: ['Failed', '#fee2e2', '#991b1b'],
 };
+
+// Shown instead of reading a catalog with another vendor's reader, which saves captions and page footers as parts.
+function NoReader({ hint }) {
+  return (
+    <p role="status" style={{ margin: 0, fontSize: '13px', padding: '10px 12px', border: '1px solid #93c5fd', background: '#eff6ff', color: '#1e3a8a', borderRadius: '6px' }}>
+      <strong>The portal cannot read this catalog yet.</strong> Nothing was saved, so keep the PDF. It can read {Object.values(READER_INFO).map((i) => i.vendorName).join(', ')} catalogs. {hint}
+    </p>
+  );
+}
 
 // The drop zone at the top of the Vendors tab: works out whose catalog or price list it is, then reads or imports it
 // for that vendor, so nobody has to open the vendor first.
@@ -95,7 +104,7 @@ function AddFile({ vendors, canSeePrices, onDone }) {
       let vendorId = choice;
       if (choice === 'new') vendorId = (await call('vendor-save', { body: newVendor })).vendor.id;
       if (!vendorId) { setErr('Pick the vendor first.'); return; }
-      setReady({ vendorId, kind: isPdf(file) ? kind : 'price_list', reader: guess?.reader ?? 'caldoor' });
+      setReady({ vendorId, kind: isPdf(file) ? kind : 'price_list', reader: guess?.reader ?? '' });
     } catch (e) { setErr(e.message); }
   }
 
@@ -108,6 +117,7 @@ function AddFile({ vendors, canSeePrices, onDone }) {
       <button type="button" style={ctl} onClick={cancelAll}>Cancel all</button>
     </div>
   );
+  const noReader = isPdf(file) && kind === 'catalog' && !guess?.reader; // stop here: no vendor is added, nothing is read
   const skipLabel = queue.length ? 'Skip this file' : 'Cancel';
 
   if (ready) {
@@ -142,8 +152,8 @@ function AddFile({ vendors, canSeePrices, onDone }) {
             {guess?.vendorId ? <>Looks like <strong>{vendors.find((v) => v.id === guess.vendorId)?.name}</strong> ({guess.why}).</>
               : guess?.newVendor ? <>Looks like a new vendor, <strong>{guess.newVendor.name}</strong> ({guess.why}).</>
                 : 'Could not tell whose file this is. Pick the vendor:'}
-            {isPdf(file) && kind === 'catalog' && !guess?.reader && ' No reader knows this catalog layout yet, so it may find no parts.'}
           </span>
+          {noReader && <NoReader hint="If it is one of these, open that vendor below, choose Read a catalog, and pick the layout there." />}
           {isPdf(file) && canSeePrices && (
             <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', fontSize: '13px' }}>
               <span>Read it as:</span>
@@ -165,9 +175,9 @@ function AddFile({ vendors, canSeePrices, onDone }) {
                 <Labeled label="Website"><input style={field} value={newVendor.website} onChange={(e) => setNewVendor((x) => ({ ...x, website: e.target.value }))} /></Labeled>
               </>
             )}
-            <button type="button" style={primary} disabled={!choice || (choice === 'new' && !newVendor.name.trim())} onClick={confirm}>
+            {!noReader && <button type="button" style={primary} disabled={!choice || (choice === 'new' && !newVendor.name.trim())} onClick={confirm}>
               {choice === 'new' ? 'Add vendor and continue' : 'Continue'}
-            </button>
+            </button>}
             <button type="button" style={ctl} onClick={() => next()}>{skipLabel}</button>
           </div>
         </div>
@@ -703,24 +713,38 @@ function FilesPanel({ vendorId, canSeePrices, onImported }) {
 }
 
 // Reads a catalog PDF here in the browser, shows what it found, then uploads the pictures and parts.
-function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'caldoor' }) {
+function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = '' }) {
   const [file, setFile] = useState(initialFile);
   const [title, setTitle] = useState('');
   const [edition, setEdition] = useState('');
-  const [reader, setReader] = useState(initialReader in READERS ? initialReader : 'caldoor');
+  const [reader, setReader] = useState(initialReader in READERS ? initialReader : ''); // '' = no reader fits: never fall back to another vendor's
   const [reading, setReading] = useState(null); // { page, pages }
   const [fromPage, setFromPage] = useState('');
   const [toPage, setToPage] = useState('');
   const [result, setResult] = useState(null);
   const [upload, setUpload] = useState(null); // { done, total, step }
   const [err, setErr] = useState('');
+  const [checking, setChecking] = useState(false);
+  const pickNo = useRef(0);
   const stop = useRef(null);
   const thumbs = useRef([]);
   useEffect(() => () => { stop.current?.abort(); thumbs.current.forEach((t) => URL.revokeObjectURL(t.url)); }, []);
 
+  async function pick(f) {
+    if (!isPdf(f)) { setErr('That is not a PDF.'); return; }
+    setErr(''); setFile(f); setResult(null); setReader(''); setChecking(true);
+    const n = ++pickNo.current;
+    try {
+      const found = (await detectCatalog(f)).reader;
+      if (n === pickNo.current) setReader(found ?? '');
+    } catch (x) {
+      if (n === pickNo.current) { setFile(null); setErr(`Could not open this file: ${x.message}`); }
+    } finally { if (n === pickNo.current) setChecking(false); }
+  }
+
   async function read(e) {
     e.preventDefault();
-    if (!file) return;
+    if (!file || !reader) return;
     setErr(''); setResult(null); setReading({ page: 0, pages: 0 });
     stop.current = new AbortController();
     try {
@@ -729,7 +753,9 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
       const range = { from: Number(fromPage) || 1, to: Number(toPage) || Infinity };
       const r = reader === 'hafele' ? await readHafele(file, { ...opts, ...range })
         : reader === 'revashelf' ? await readRevashelf(file, { ...opts, ...range })
-          : await readCaldoor(file, opts);
+          : reader === 'caldoor' ? await readCaldoor(file, opts)
+            : null;
+      if (!r) throw new Error('no reader for this layout');
       thumbs.current.forEach((t) => URL.revokeObjectURL(t.url));
       // One thumbnail per picture (a Häfele block's parts share one), named after its first part.
       const firstOf = new Map();
@@ -799,17 +825,18 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
           <DropZone
             title="Drop the catalog PDF here" hint="or click to choose it. It is read on this computer and not uploaded."
             accept="application/pdf,.pdf" file={file} disabled={!!reading || !!upload}
-            onFile={(f) => { if (!isPdf(f)) { setErr('That is not a PDF.'); return; } setErr(''); setFile(f); setResult(null); }}
+            onFile={pick}
           />
         </div>
         <Labeled label="Title"><input style={field} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={file?.name.replace(/\.pdf$/i, '') ?? 'Product Catalog 2024'} /></Labeled>
         <Labeled label="Edition"><input style={field} value={edition} onChange={(e) => setEdition(e.target.value)} placeholder="2024, 4th edition" /></Labeled>
         <Labeled label="Layout">
-          <select style={{ ...field, appearance: 'auto' }} value={reader} onChange={(e) => setReader(e.target.value)}>
+          <select style={{ ...field, appearance: 'auto' }} value={reader} onChange={(e) => { setReader(e.target.value); setResult(null); }} disabled={checking || !!reading || !!upload}>
+            <option value="">{checking ? 'Checking the PDF…' : file ? 'No match: not readable yet' : 'Found from the PDF'}</option>
             {Object.entries(READERS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </Labeled>
-        {reader !== 'caldoor' && (
+        {reader && reader !== 'caldoor' && (
           <Labeled label="Pages (optional)">
             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
               <input style={{ ...field, width: '80px' }} inputMode="numeric" value={fromPage} onChange={(e) => setFromPage(e.target.value.replace(/\D/g, ''))} placeholder="from" aria-label="From page" />
@@ -819,7 +846,7 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
           </Labeled>
         )}
         <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-          {!reading && !result && <button type="submit" style={primary} disabled={!file}>Read catalog</button>}
+          {!reading && !result && (reader || !file) && <button type="submit" style={primary} disabled={!file || !reader || checking}>Read catalog</button>}
           {reading && (
             <>
               <span style={{ fontSize: '13px' }}>{reading.pages ? `Reading page ${reading.page} of ${reading.pages}…` : 'Opening the PDF…'}</span>
@@ -829,7 +856,10 @@ function CatalogRead({ vendorId, onDone, initialFile = null, initialReader = 'ca
           )}
         </div>
       </form>
-      {file && !reading && !result && <p style={{ ...muted, fontSize: '12px', margin: 0 }}>The PDF is read on this computer and is not uploaded. A 450-page catalog takes about 5 minutes. Keep this page open.</p>}
+      {file && !reader && !checking && (
+        <NoReader hint="If it is one of these, pick it under Layout." />
+      )}
+      {file && reader && !reading && !result && <p style={{ ...muted, fontSize: '12px', margin: 0 }}>The PDF is read on this computer and is not uploaded. A 450-page catalog takes about 5 minutes. Keep this page open.</p>}
       {result && (
         <>
           <p style={{ margin: 0, fontSize: '13px' }}>

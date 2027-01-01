@@ -51,6 +51,8 @@ export function flattenOrders(jobs, orphans = []) {
       receivedText: o.receivedText ?? null,
       status: o.status ?? null,
       photoUrl: o.photoUrl ?? null,
+      captured: o.captured ?? null, // its day, for a list saved from the phone
+      orderId: o.id ?? null,
       notes: o.notes ?? null,
       parts: o.parts ?? [],
     });
@@ -104,7 +106,7 @@ export function searchParts(orders, query) {
       if (words.every((w) => name.includes(w))) lines.push({ qty: p.qty, name: p.name, check: qtyToCheck(p), order: o });
     }
   }
-  lines.sort((a, b) => (b.order.orderedOn ?? '0000').localeCompare(a.order.orderedOn ?? '0000'));
+  lines.sort((a, b) => (orderDay(b.order) ?? '0000').localeCompare(orderDay(a.order) ?? '0000'));
   let totalQty = 0;
   let uncounted = 0;
   for (const l of lines) {

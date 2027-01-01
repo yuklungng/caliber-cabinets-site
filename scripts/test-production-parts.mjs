@@ -124,6 +124,21 @@ check('orders with no job are listed with their own label and no job link', () =
   assert.equal(searchParts(flat, 'hinge').noJob, 1);
 });
 
+check('a list saved from the phone keeps its day when its job is taken off', () => {
+  const hardware = [{ source_row_id: 'c1', job_ref: 'P-12345678', order_text: '', ordered_on: null, captured: { by: 'x', at: '2026-11-20T18:00:00Z' } }];
+  const [o] = ordersSince(flattenOrders([], orphanOrders({ list: [], hardware })), '2026-10-17');
+  assert.equal(o?.orderId, 'c1');
+  assert.equal(o.jobName, 'A job that was taken off');
+  assert.equal(o.captured.at, '2026-11-20T18:00:00Z');
+});
+
+check('a part search puts a list saved from the phone in its place by day', () => {
+  const part = [{ qty: 1, name: 'hinge' }];
+  const order = (orderId, orderedOn, at) => ({ orderId, orderedOn, captured: at ? { by: 'x', at } : null, parts: part });
+  const r = searchParts([order('old', '2026-01-05'), order('phone', null, '2026-11-20T18:00:00Z'), order('new', '2026-12-01')], 'hinge');
+  assert.deepEqual(r.lines.map((l) => l.order.orderId), ['new', 'phone', 'old']);
+});
+
 check('an order shown on two jobs with the same number is listed once', () => {
   const shared = { id: 'o1', orderedOn: '2020-01-01', parts: [{ qty: 2, name: 'hinge' }] };
   const flat = flattenOrders([{ id: 'j1', name: 'Telford', jobRef: '#4128', hardware: [shared] }, { id: 'j2', name: 'Jordan', jobRef: '#4128', hardware: [shared] }]);
